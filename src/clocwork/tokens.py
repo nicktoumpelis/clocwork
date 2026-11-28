@@ -290,9 +290,10 @@ def merge(archive, scanned):
     hold a shrinking Claude Code record beside a growing Codex one.
 
     A scan with a larger total always replaces the archived record, and a
-    smaller one never does: tokens come first. On an equal total the scan replaces it only if it ties at
-    least as many tokens to commits (tied_total) as the archived record does,
-    and otherwise the archived record stays whole. A tie goes to the scan so
+    smaller one never does: tokens come first. On an equal total the scan
+    replaces it only if it ties at least as many tokens to commits
+    (tied_total) as the archived record does, and otherwise the archived
+    record stays whole. A tie goes to the scan so
     that a record converted from version 2, which holds everything as
     UNRECORDED, can be replaced by a scan that says which effort each token
     was spent at, and so that a rebase, which re-keys the same ties under new
