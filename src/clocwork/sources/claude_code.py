@@ -212,8 +212,9 @@ class _Collected:
             return
         key = tokens.text(msg.get("id")) or tokens.text(rec.get("requestId")) or tokens.text(rec.get("uuid"))
         if key is None:
-            # Counted wherever it occurs, as no id makes it a replay of
-            # another; a key of its own keeps it in this session's timeline.
+            # With no id, nothing shows it to be a replay, so it is counted
+            # wherever it occurs; a key of its own, shared with no other
+            # occurrence, keeps it in this session's timeline only.
             key = object()
         if key not in self.turns:
             self.turns[key] = self._turn(date, msg, usage, rec.get("effort"))
@@ -276,8 +277,9 @@ class _Collected:
         if repo is None or not self.calls:
             return {}
         first = min(start for start, _end, _command in self.calls.values())
-        # A day early, so that a commit authored just before midnight UTC by a
-        # call recorded just after it is still in the log.
+        # A day early: git bounds the log at midnight UTC, and a call's
+        # bracket, widened by ties.SLACK, can reach back past the midnight
+        # of the day it was recorded on.
         since = (datetime.fromtimestamp(first, timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
         resolved = ties.resolve(self.calls, ties.repo_commits(repo, since=since))
         if not resolved:
