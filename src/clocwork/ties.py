@@ -28,12 +28,26 @@ SLACK = 2
 # How much of a commit's subject has to appear in a command to name the commit.
 SUBJECT = 40
 
-COMMAND = re.compile(r"\bgit\b[^|;&\n]*\bcommit\b")
+# `git commit` with commit as git's subcommand: after `git`, only git's own
+# options may come before it (`-C <path>`, `-c <name>=<value>`, `--no-pager`,
+# `--git-dir=<dir>` and the like), so `git add commit.md` or `git log --grep
+# commit` is not a commit. Words are separated by whitespace or a line
+# continuation, and an option's value may be quoted. Each option is read one
+# way only (`-C` and the options that take a value always take one), so a
+# long run of options cannot make the search backtrack without end.
+_GAP = r"(?:\s|\\\n)+"
+_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s;&|]+)"""
+_VALUED = r"(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)(?![\w-])"
+_OPTION = (rf"(?:-[Cc]{_GAP}{_VALUE}"
+           rf"|--{_VALUED}(?:={_VALUE}|{_GAP}{_VALUE})"
+           rf"|--(?!{_VALUED})[A-Za-z][\w-]*(?:={_VALUE})?"
+           rf"|-(?![Cc](?![A-Za-z]))[A-Za-z]+)")
+COMMAND = re.compile(rf"\bgit(?:{_GAP}{_OPTION})*{_GAP}commit(?![\w.-])")
 
 
 def is_commit(command):
     """True when the command runs `git commit`, in any position of a pipeline
-    or a chain of commands."""
+    or a chain of commands or on any of its lines."""
     return bool(COMMAND.search(command))
 
 

@@ -98,6 +98,44 @@ class TestIsCommit(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(ties.is_commit(command))
 
+    COMMITS = (
+        'git commit -q -m "x"',
+        "git commit",
+        "cd repo && git commit -m x",
+        "git add -A && git commit -q -F msg",
+        "git -C repo commit -m x",
+        'git -C "my repo" commit -m x',
+        "git -c user.name=T -c commit.gpgsign=false commit -q -m x",
+        "git --no-pager commit --amend --no-edit",
+        "git -p commit -m x",
+        "git --paginate commit -m x",
+        "git --git-dir=.git --work-tree=. commit -m x",
+        "git --git-dir .git commit -m x",
+        "git status\ngit commit -m x",
+        "git commit -m \"$(cat <<'EOF'\nSubject\nEOF\n)\"",
+        "git \\\n  commit -m x",
+    )
+    NOT_COMMITS = (
+        "git add commit.md",
+        "git diff -- src/commit.py",
+        "git log --grep commit",
+        "git status # before commit",
+        "git show commit-msg",
+        "git cherry-pick abc",
+        "gitk commit",
+        "git commit-tree abc",
+        "git -C commit status",
+        "git log\necho commit",
+    )
+
+    def test_commit_must_be_gits_subcommand(self):
+        for command in self.COMMITS:
+            with self.subTest(command=command):
+                self.assertTrue(ties.is_commit(command))
+        for command in self.NOT_COMMITS:
+            with self.subTest(command=command):
+                self.assertFalse(ties.is_commit(command))
+
 
 class TestResolve(unittest.TestCase):
     A, B = ties.Commit("a" * 40, T, "Add parser"), ties.Commit("b" * 40, T, "Fix lexer")
