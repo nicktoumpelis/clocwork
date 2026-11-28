@@ -1,6 +1,7 @@
 """Which commit a tool call made and which commit a turn led to."""
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -127,6 +128,30 @@ class TestIsCommit(unittest.TestCase):
         "git -C commit status",
         "git log\necho commit",
     )
+
+    # Commands of a few tens of thousands of characters that hold no commit,
+    # shaped to make a backtracking pattern try every way of reading them.
+    ADVERSARIAL = (
+        ("many quoted -c values", "git" + ' -c "a"' * 6000),
+        ("many -c name=value pairs", "git" + " -c a=b" * 6000),
+        ("many -C paths that are git", "git -C " * 4000),
+        ("a long run of spaces", "git" + " " * 40000 + "x"),
+        ("a long unterminated quote", 'git -c "' + "a" * 40000),
+        ("many unterminated quotes", 'git -c "a' * 6000),
+        ("many git words", "git status " * 4000),
+        ("many value options", "git" + " --git-dir" * 6000),
+        ("many line continuations", "git" + " \\\n" * 10000 + "x"),
+    )
+
+    def test_a_long_command_is_matched_in_time_linear_in_its_length(self):
+        for name, command in self.ADVERSARIAL:
+            with self.subTest(command=name):
+                self.assertGreater(len(command), 20000)
+                start = time.perf_counter()
+                self.assertFalse(ties.is_commit(command))
+                self.assertLess(time.perf_counter() - start, 1.0)
+                # The same command with a commit after it is still a commit.
+                self.assertTrue(ties.is_commit(command + " && git commit -q -m x"))
 
     def test_commit_must_be_gits_subcommand(self):
         for command in self.COMMITS:

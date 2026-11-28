@@ -32,23 +32,41 @@ SUBJECT = 40
 # options may come before it (`-C <path>`, `-c <name>=<value>`, `--no-pager`,
 # `--git-dir=<dir>` and the like), so `git add commit.md` or `git log --grep
 # commit` is not a commit. Words are separated by whitespace or a line
-# continuation, and an option's value may be quoted. Each option is read one
-# way only (`-C` and the options that take a value always take one), so a
-# long run of options cannot make the search backtrack without end.
-_GAP = r"(?:\s|\\\n)+"
-_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s;&|]+)"""
+# continuation, and an option's value may be quoted, or made of quoted and
+# unquoted pieces (`user.name="A B"`).
+#
+# A command can be very long, and a pattern that backtracks would hang the
+# scan, so the text is read one way only: the gap, each piece of a value and
+# each option are atomic or possessive, the pieces start with different
+# characters, `-C` and the options that take a value always take one, and the
+# options are read possessively, so none of them is ever given back to be
+# tried another way.
+_GAP = r"(?:\s|\\\n)++"
+_VALUE = r"""(?:"[^"]*+"|'[^']*+'|[^\s;&|"']++)++"""
 _VALUED = r"(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)(?![\w-])"
-_OPTION = (rf"(?:-[Cc]{_GAP}{_VALUE}"
+_OPTION = (rf"(?>-[Cc]{_GAP}{_VALUE}"
            rf"|--{_VALUED}(?:={_VALUE}|{_GAP}{_VALUE})"
-           rf"|--(?!{_VALUED})[A-Za-z][\w-]*(?:={_VALUE})?"
-           rf"|-(?![Cc](?![A-Za-z]))[A-Za-z]+)")
-COMMAND = re.compile(rf"\bgit(?:{_GAP}{_OPTION})*{_GAP}commit(?![\w.-])")
+           rf"|--(?!{_VALUED})[A-Za-z][\w-]*+(?:={_VALUE})?+"
+           rf"|-(?![Cc](?![A-Za-z]))[A-Za-z]++)")
+# `git` and the options that follow it, read as far as they go.
+COMMAND = re.compile(rf"\bgit(?:{_GAP}{_OPTION})*+")
+# What has to come next for the command to be a commit.
+SUBCOMMAND = re.compile(rf"{_GAP}commit(?![\w.-])")
 
 
 def is_commit(command):
     """True when the command runs `git commit`, in any position of a pipeline
-    or a chain of commands or on any of its lines."""
-    return bool(COMMAND.search(command))
+    or a chain of commands or on any of its lines.
+
+    Each `git` is read with its options, and the search for the next one goes
+    on after them rather than from inside them, so the whole command is read
+    in time linear in its length. A `git` inside the options (`-C git`) is
+    passed over, which loses nothing: read from there, the options that
+    follow are the same ones and end in the same place."""
+    for found in COMMAND.finditer(command):
+        if SUBCOMMAND.match(command, found.end()):
+            return True
+    return False
 
 
 def repo_commits(repo, since=None):
