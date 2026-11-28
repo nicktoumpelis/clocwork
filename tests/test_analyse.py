@@ -1155,3 +1155,247 @@ class TestPerSource(unittest.TestCase):
         # stays the rate the estimates were actually made at.
         self.assertEqual(t["ratio"], 20.0)
         self.assertEqual(an.tokens_by_commit(t["sources"], results), {0: 1000})
+
+
+def a_review_archive():
+    """Two days of Claude Code: the first a record converted from version 2
+    (unrecorded, 1,000 tokens, 400 of them cache writes), the second recorded
+    at "high" (3,000 tokens, 600 of them cache writes: 200 kept five minutes
+    and 400 an hour)."""
+    days = {}
+    tu.record(days, "2026-08-05", "claude-opus-5",
+              {"input": 100, "output": 200, "cache_read": 300, "cache_write": 400})
+    tu.record(days, "2026-08-06", "claude-opus-5",
+              {"input": 500, "output": 900, "cache_read": 1000, "cache_write": 600, "write_5m": 200, "write_1h": 400},
+              effort="high")
+    return {date: {"claude-code": record} for date, record in days.items()}
+
+
+class TestReview(unittest.TestCase):
+    ARCHIVE = a_review_archive()
+    PREVIOUS = {"measured_total": 4000, "cost_usd": 12.5, "lifetime_cost_usd": 20.0, "unpriced_tokens": 7}
+
+    def test_rows(self):
+        tokens = an.token_summary(self.ARCHIVE, [])
+        rows = dict(an.review_rows(self.PREVIOUS, tokens, self.ARCHIVE, kept="token_usage.v2.json"))
+        self.assertEqual(rows["archive"],
+                         "2 days, 4,000 tokens (unchanged); the version 2 archive is kept as token_usage.v2.json")
+        self.assertEqual(rows["effort"], "recorded for 1 of 2 days, 75.0% of tokens")
+        self.assertEqual(rows["writes"], "cache lifetime recorded for 60.0% of cache-write tokens")
+        self.assertEqual(rows["measured"], f"$12.50 -> ${tokens['cost_usd']:,.2f}")
+        self.assertEqual(rows["lifetime"], f"$20.00 -> ${tokens['lifetime_cost_usd']:,.2f}")
+        self.assertEqual(rows["unpriced"], "7 -> 0 tokens")
+        self.assertEqual(list(rows), ["archive", "effort", "writes", "measured", "lifetime", "unpriced"])
+        self.assertGreater(tokens["cost_usd"], 0)       # the new figure is a price, not a placeholder
+
+    def test_a_changed_total_is_shown_and_no_kept_copy_is_not_mentioned(self):
+        rows = dict(an.review_rows(dict(self.PREVIOUS, measured_total=3900),
+                                   an.token_summary(self.ARCHIVE, []), self.ARCHIVE))
+        self.assertEqual(rows["archive"], "2 days, 4,000 tokens (was 3,900)")
+
+    def test_dollars_and_counts_are_grouped_by_thousands(self):
+        previous = {"measured_total": 4200, "cost_usd": 41203.11, "lifetime_cost_usd": 50912.40,
+                    "unpriced_tokens": 1234567}
+        tokens = dict(an.token_summary(self.ARCHIVE, []), measured_total=4200, measured_days=40,
+                      cost_usd=31406.774, lifetime_cost_usd=38811.02, unpriced_tokens=0)
+        rows = dict(an.review_rows(previous, tokens, self.ARCHIVE))
+        self.assertEqual(rows["archive"], "40 days, 4,200 tokens (unchanged)")
+        self.assertEqual(rows["measured"], "$41,203.11 -> $31,406.77")
+        self.assertEqual(rows["lifetime"], "$50,912.40 -> $38,811.02")
+        self.assertEqual(rows["unpriced"], "1,234,567 -> 0 tokens")
+
+    def test_an_archive_with_nothing_recorded_says_so_without_dividing_by_zero(self):
+        rows = dict(an.review_rows(self.PREVIOUS, an.token_summary({}, []), {}))
+        self.assertEqual(rows["archive"], "0 days, 0 tokens (was 4,000)")
+        self.assertEqual(rows["effort"], "recorded for 0 of 0 days, 0.0% of tokens")
+        self.assertEqual(rows["writes"], "no cache writes")
+
+    def test_one_day_is_not_plural(self):
+        archive = {"2026-08-06": self.ARCHIVE["2026-08-06"]}
+        rows = dict(an.review_rows(self.PREVIOUS, an.token_summary(archive, []), archive))
+        self.assertTrue(rows["archive"].startswith("1 day, 3,000 tokens"), rows["archive"])
+        self.assertEqual(rows["effort"], "recorded for 1 of 1 day, 100.0% of tokens")
+
+    def test_a_record_without_tokens_is_not_a_day(self):
+        # token_summary leaves such a record out of measured_days, so the
+        # review's "of Y days" must too, or X could exceed Y.
+        archive = dict(self.ARCHIVE)
+        empty = {}
+        tu.record(empty, "2026-08-07", "claude-opus-5", tu.empty_counts(), effort="high")
+        archive["2026-08-07"] = {"claude-code": empty["2026-08-07"]}
+        tokens = an.token_summary(archive, [])
+        self.assertEqual(tokens["measured_days"], 2)
+        self.assertEqual(dict(an.review_rows(self.PREVIOUS, tokens, archive))["effort"],
+                         "recorded for 1 of 2 days, 75.0% of tokens")
+
+    def test_lifetimes_count_over_every_source_and_model(self):
+        archive = dict(self.ARCHIVE)
+        more = {}
+        tu.record(more, "2026-08-06", "gpt-5", {"input": 0, "output": 0, "cache_read": 0, "cache_write": 1000})
+        archive["2026-08-06"] = dict(archive["2026-08-06"], codex=more["2026-08-06"])
+        rows = dict(an.review_rows(self.PREVIOUS, an.token_summary(archive, []), archive))
+        # 600 of 2,000 cache-write tokens have a lifetime; the other source's
+        # 1,000 tokens, on a day that already has an effort, are unrecorded.
+        self.assertEqual(rows["writes"], "cache lifetime recorded for 30.0% of cache-write tokens")
+        self.assertEqual(rows["effort"], "recorded for 1 of 2 days, 60.0% of tokens")
+
+    def test_figures_that_are_not_numbers_read_as_zero(self):
+        tokens = an.token_summary(self.ARCHIVE, [])
+        for previous in ({}, {"measured_total": "4000", "cost_usd": None, "lifetime_cost_usd": [], "unpriced_tokens": True},
+                         {"measured_total": float("nan"), "cost_usd": float("inf"), "unpriced_tokens": {}}):
+            with self.subTest(previous=previous):
+                rows = dict(an.review_rows(previous, tokens, self.ARCHIVE))
+                self.assertEqual(rows["archive"], "2 days, 4,000 tokens (was 0)")
+                self.assertEqual(rows["measured"], f"$0.00 -> ${tokens['cost_usd']:,.2f}")
+                self.assertEqual(rows["lifetime"], f"$0.00 -> ${tokens['lifetime_cost_usd']:,.2f}")
+                self.assertEqual(rows["unpriced"], "0 -> 0 tokens")
+
+    def test_previous_tokens_of_a_missing_or_broken_output_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(an.previous_tokens(os.path.join(d, "absent.json")))
+            self.assertIsNone(an.previous_tokens(d))                       # a directory
+            for name, text in (("empty", ""), ("truncated", "{"), ("a list", "[]"), ("a string", '"x"'),
+                               ("no tokens", '{"summary": {}}'), ("no summary", "{}"),
+                               ("summary not a dict", '{"summary": []}'), ("tokens not a dict", '{"summary": {"tokens": 5}}'),
+                               ("tokens a list", '{"summary": {"tokens": []}}'), ("null", "null")):
+                with self.subTest(name):
+                    path = os.path.join(d, name.replace(" ", "-") + ".json")
+                    with open(path, "w") as f:
+                        f.write(text)
+                    self.assertIsNone(an.previous_tokens(path))
+            with open(os.path.join(d, "bytes.json"), "wb") as f:
+                f.write(b"\xff\xfe\x00{")
+            self.assertIsNone(an.previous_tokens(os.path.join(d, "bytes.json")))
+            with open(os.path.join(d, "deep.json"), "w") as f:
+                f.write("[" * 200_000)                          # nested past what the parser will follow
+            self.assertIsNone(an.previous_tokens(os.path.join(d, "deep.json")))
+
+    def test_previous_tokens_of_a_good_output_is_its_tokens_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "full_commit_data.json")
+            with open(path, "w") as f:
+                json.dump({"commits": [], "summary": {"tokens": self.PREVIOUS}}, f)
+            self.assertEqual(an.previous_tokens(path), self.PREVIOUS)
+
+    def test_the_summary_carries_the_method(self):
+        self.assertEqual(an.METHOD, 2)
+        self.assertEqual(an.token_summary({}, [])["method"], 2)
+        self.assertEqual(an.token_summary(self.ARCHIVE, [])["method"], 2)
+
+    def test_a_review_is_due_for_an_older_method_with_tokens_on_either_side(self):
+        measured, none = {"measured_total": 4000}, {"measured_total": 0}
+        for name, previous, tokens, due in (
+                ("method absent reads as 1", measured, measured, True),
+                ("method 1", dict(measured, method=1), measured, True),
+                ("tokens only now", dict(none, method=1), measured, True),
+                ("tokens only before", dict(measured, method=1), none, True),
+                ("none on either side", dict(none, method=1), none, False),
+                ("figures missing, none now", {}, none, False),
+                ("same method", dict(measured, method=2), measured, False),
+                ("a newer method", dict(measured, method=3), measured, False),
+                ("no previous output", None, measured, False),
+                ("method not a number reads as 1", dict(measured, method="two"), measured, True),
+                ("measured_total not a number, tokens now", {"measured_total": "x"}, measured, True)):
+            with self.subTest(name):
+                self.assertEqual(an.review_due(previous, tokens), due)
+
+    def test_the_newest_kept_archive_is_found_by_the_name_a_save_gives_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            archive = os.path.join(d, "token_usage.json")
+            self.assertIsNone(an.kept_archive(archive))
+            self.assertIsNone(an.kept_archive(os.path.join(d, "absent", "token_usage.json")))
+            for name in ("token_usage.json", "token_usage.v2.json.bak", "token_usage.vX.json", "other.v9.json",
+                         "token_usage.v2.txt", "xtoken_usage.v8.json"):
+                open(os.path.join(d, name), "w").close()
+            self.assertIsNone(an.kept_archive(archive))
+            for version in (1, 10, 2):
+                open(tu.kept_copy(archive, version), "w").close()
+            # 10 beats 2 as a number, not as text.
+            self.assertEqual(an.kept_archive(archive), "token_usage.v10.json")
+
+
+@unittest.skipUnless(HAVE_CLOC, "cloc not installed")
+class TestReviewOnRun(unittest.TestCase):
+    """analyse() reads the output it is about to replace, and says what the
+    new method changed once."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = os.path.realpath(self.tmp.name)
+        self.repo = os.path.join(root, "MyApp")
+        os.makedirs(self.repo)
+        fx.make_repo(self.repo)
+        self.ws = os.path.join(root, "MyApp-stats")
+        os.makedirs(self.ws)
+        self.out = os.path.join(self.ws, "full_commit_data.json")
+        self.cache = os.path.join(root, "cache.json")
+        self.archive = os.path.join(self.ws, "token_usage.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_analyse(self):
+        report = Recorder()
+        data = an.analyse(self.repo, self.out, self.cache, self.archive, report=report)
+        return data, report.of("review")
+
+    def old_output(self, **changes):
+        """The output on disk, as a release before the method was written it,
+        its tokens block changed by `changes`."""
+        with open(self.out) as f:
+            data = json.load(f)
+        tokens = data["summary"]["tokens"]
+        del tokens["method"]
+        tokens.update(changes)
+        with open(self.out, "w") as f:
+            json.dump(data, f)
+
+    def test_the_first_run_over_an_older_output_reviews_once(self):
+        tu.save(self.archive, a_review_archive())
+        data, reviews = self.run_analyse()
+        self.assertEqual((data["summary"]["tokens"]["method"], reviews), (2, []))     # no output before this one
+        self.old_output(cost_usd=1.5, measured_total=3900)
+        open(tu.kept_copy(self.archive, 2), "w").close()
+        data, reviews = self.run_analyse()
+        self.assertEqual(len(reviews), 1)
+        title, rows = reviews[0]
+        self.assertEqual(title, "Token review (method 1 -> 2)")
+        rows = dict(rows)
+        self.assertEqual(rows["archive"],
+                         "2 days, 4,000 tokens (was 3,900); the version 2 archive is kept as token_usage.v2.json")
+        self.assertEqual(rows["measured"], f"$1.50 -> ${data['summary']['tokens']['cost_usd']:,.2f}")
+        self.assertEqual(data["summary"]["tokens"]["method"], 2)
+        self.assertEqual(self.run_analyse()[1], [])                                  # the output now says method 2
+
+    def test_no_tokens_on_either_side_is_no_review(self):
+        self.run_analyse()
+        self.old_output()
+        self.assertEqual(self.run_analyse()[1], [])
+
+    def test_tokens_that_vanished_still_get_a_review(self):
+        tu.save(self.archive, a_review_archive())
+        self.run_analyse()
+        self.old_output()
+        os.remove(self.archive)
+        reviews = self.run_analyse()[1]
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(dict(reviews[0][1])["archive"], "0 days, 0 tokens (was 4,000)")
+
+    def test_an_output_that_cannot_be_read_is_no_review_and_no_failure(self):
+        tu.save(self.archive, a_review_archive())
+        self.run_analyse()
+        for name, text in (("empty", ""), ("truncated", "{"), ("a list", "[]"),
+                           ("tokens a list", '{"summary": {"tokens": []}}')):
+            with self.subTest(name):
+                with open(self.out, "w") as f:
+                    f.write(text)
+                data, reviews = self.run_analyse()
+                self.assertEqual((data["summary"]["tokens"]["method"], reviews), (2, []))
+
+    def test_figures_stored_as_text_in_an_older_output_do_not_stop_the_run(self):
+        tu.save(self.archive, a_review_archive())
+        self.run_analyse()
+        self.old_output(measured_total="4000", cost_usd="1.5", lifetime_cost_usd=None, unpriced_tokens=[])
+        reviews = self.run_analyse()[1]
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(dict(reviews[0][1])["archive"], "2 days, 4,000 tokens (was 0)")

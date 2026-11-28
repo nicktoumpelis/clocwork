@@ -155,7 +155,7 @@ class Reporter:
     verbose = False
 
     def __init__(self):
-        self.rows, self.lines = [], None
+        self.rows, self.lines, self.reviewed = [], None, None
 
     def header(self, name, workspace, config=None):
         pass
@@ -186,6 +186,12 @@ class Reporter:
     def table(self, title, header, rows):
         """Kept for finish(); shown with -v only."""
         self.lines = (title, tuple(header), [tuple(r) for r in rows])
+
+    def review(self, title, rows):
+        """What changed in the figures since the last run, as (label, text)
+        rows. Kept for finish(), which prints it after the summary and, unlike
+        the table, without -v: the run it is for happens once."""
+        self.reviewed = (title, [tuple(r) for r in rows])
 
     def finish(self, path=None):
         pass
@@ -259,6 +265,11 @@ class Plain(Reporter):
         for row in self.rows:
             for line in row.plain.splitlines():
                 self.say(line)
+        if self.reviewed:
+            title, rows = self.reviewed
+            self.say(f"{title}:")
+            for label, text in rows:
+                self.say(f"  {label}: {text}")
         if self.verbose and self.lines:
             title, header, rows = self.lines
             self.say(f"{title}:")
@@ -395,6 +406,16 @@ class Terminal(Reporter):
                 self.line(lead + self.paint(value, "bold") + rest[0])
                 for more in rest[1:]:
                     self.line(" " * (len(lead) + len(value)) + more)
+        if self.reviewed:
+            title, rows = self.reviewed
+            self.line()
+            self.line(f"  {self.paint(title, 'bold')}")
+            for label, text in rows:
+                lead = f"  {label:<{LABEL_WIDTH}} "
+                wrapped = wrap(text, self.width - len(lead) - 1)
+                self.line(lead + wrapped[0])
+                for more in wrapped[1:]:
+                    self.line(" " * len(lead) + more)
         if self.verbose and self.lines:
             title, header, rows = self.lines
             table = columns(header, rows)

@@ -7,6 +7,7 @@ rules are all inputs; nothing here knows which repository it is measuring.
 """
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -583,6 +584,14 @@ def records_with_tokens(archive_days):
     return kept
 
 
+# Which rules produced a tokens block's figures. It is raised when a change
+# makes the same archive add up to different numbers, so that the first run
+# after it can say what moved: method 2 prices cache writes by their lifetime
+# and corrects and adds price rows. An output written before the field existed
+# was made under method 1.
+METHOD = 2
+
+
 def token_summary(archive_days, results):
     """Measured and estimated token usage per day, per source and in total.
 
@@ -644,6 +653,7 @@ def token_summary(archive_days, results):
     unmeasured, unmeasured_names = unmeasured_agents(results, {s["key"] for s in rated})
 
     return {
+        "method": METHOD,
         "measured_total": measured_total,
         "measured_days": len(archive_days),
         "estimated_total": estimated_total,
@@ -662,6 +672,112 @@ def token_summary(archive_days, results):
         "unmeasured_agent_commits": unmeasured,
         "unmeasured_agents": unmeasured_names,
     }
+
+
+def previous_tokens(output_path):
+    """The tokens block of the output a run is about to replace, or None when
+    there is none to read: no file, one that cannot be read or is not JSON, or
+    one without a `summary.tokens` object. It never raises, because a run that
+    only wants to compare with the old output must not fail over it."""
+    try:
+        with open(output_path) as f:
+            tokens = json.load(f)["summary"]["tokens"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return tokens if isinstance(tokens, dict) else None
+
+
+def figure(block, key):
+    """A number in a tokens block read from disk, 0 when it is missing or is
+    anything but a finite number: an output written by another release, or
+    edited by hand, may hold null, text or a count too large for a float, and
+    none of those may stop the run that is comparing with it."""
+    value = block.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    try:
+        return value if math.isfinite(value) else 0
+    except OverflowError:
+        return 0
+
+
+def previous_method(block):
+    """The method a tokens block read from disk was computed under; one that
+    does not say, or says something that is not a number, is method 1."""
+    return int(figure(block, "method") or 1)
+
+
+def review_due(previous, tokens):
+    """Whether this run should show the review: when it replaces an output
+    computed under an older method, and either that output or the new figures
+    hold measured tokens. Two empty archives have nothing to compare, and a
+    fresh workspace (`previous` is None) has no before."""
+    return (previous is not None and previous_method(previous) < METHOD
+            and max(figure(previous, "measured_total"), tokens["measured_total"]) > 0)
+
+
+def kept_archive(archive_path):
+    """The base name of the older archive a save kept beside `archive_path`
+    (tokens.kept_copy: token_usage.v2.json), the newest version when there are
+    several, or None."""
+    folder, base = os.path.split(archive_path)
+    root, ext = os.path.splitext(base)
+    pattern = re.compile(re.escape(root) + r"\.v(\d+)" + re.escape(ext))
+    try:
+        names = os.listdir(folder or ".")
+    except OSError:
+        return None
+    found = []
+    for name in names:
+        match = pattern.fullmatch(name)
+        if match:
+            found.append((int(match.group(1)), name))
+    return max(found)[1] if found else None
+
+
+def review_rows(previous, tokens, archive_days, kept=None):
+    """What the first run after a change of method says about the figures, as
+    (label, text) rows: the archive it read, how much of it records the model
+    effort and the cache lifetime, and the three figures that priced it,
+    before and after.
+
+    `previous` is the old output's tokens block as it was read from disk,
+    `tokens` the new one and `archive_days` what the new one was computed
+    from; `kept` is the name of the older archive a save kept, if any. A
+    figure the old block lacks reads as 0.
+    """
+    archive_days = records_with_tokens(archive_days)
+    total, days = tokens["measured_total"], tokens["measured_days"]
+    unit = "day" if days == 1 else "days"
+    was = int(figure(previous, "measured_total"))
+    archive = f"{days:,} {unit}, {total:,} tokens " + ("(unchanged)" if was == total else f"(was {was:,})")
+    if kept:
+        version = re.search(r"\.v(\d+)\.", kept)
+        which = f"version {version.group(1)}" if version else "older"
+        archive += f"; the {which} archive is kept as {kept}"
+
+    effort_days, effort_tokens, cache_writes, lifetimes = set(), 0, 0, 0
+    for date, day in archive_days.items():
+        for record in day.values():
+            for _model, effort, bucket in tu.buckets(record):
+                cache_writes += bucket["cache_write"]
+                lifetimes += sum(bucket.get(k, 0) for k in tu.WRITES)
+                if effort != tu.UNRECORDED:
+                    effort_days.add(date)
+                    effort_tokens += tu.bucket_total(bucket)
+    share = effort_tokens / total if total else 0.0
+    effort = f"recorded for {len(effort_days):,} of {days:,} {unit}, {share:.1%} of tokens"
+    if cache_writes:
+        writes = f"cache lifetime recorded for {lifetimes / cache_writes:.1%} of cache-write tokens"
+    else:
+        writes = "no cache writes"
+
+    def dollars(key):
+        return f"${figure(previous, key):,.2f} -> ${tokens[key]:,.2f}"
+
+    return [("archive", archive), ("effort", effort), ("writes", writes),
+            ("measured", dollars("cost_usd")), ("lifetime", dollars("lifetime_cost_usd")),
+            ("unpriced", f"{int(figure(previous, 'unpriced_tokens')):,} -> {tokens['unpriced_tokens']:,} tokens")]
 
 
 def commit_shares(sources, results):
@@ -738,7 +854,8 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
     (read only; absent is normal). `config` supplies the test rules and agent
     table; `branch` defaults to the checked-out branch; `jobs` is how many
     cloc processes measure commits at once. `report` receives the phase's
-    details, warnings, result and summary.
+    details, warnings, result and summary, and, when `output_path` holds an
+    output computed under an older token method, the review of what changed.
     """
     report = report or ui.Plain(sys.stdout)
     cl.require_cloc()
@@ -893,7 +1010,11 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
         if r["agent"] and r["agent"] != MISC and r["agent"] not in first_appearances:
             first_appearances[r["agent"]] = {"date": r["date"], "hash": r["hash"], "index": r["index"], "message": r["message"]}
 
-    tokens = token_summary(tu.load(archive_path), results)
+    # Read before output_path is written below: the file is what this run's
+    # figures are compared with.
+    previous = previous_tokens(output_path)
+    archive_days = tu.load(archive_path)
+    tokens = token_summary(archive_days, results)
     attributed = tokens_by_commit(tokens["sources"], results)
     kinds = token_kinds(tokens["sources"], results)
     for r in results:
@@ -949,5 +1070,8 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
                 f"{new:,} measured, {nonmerge - uncached:,} from cache")
     report.detail("saved", output_path)
     report.summary(ui.summary_rows(s, first_appearances, branch))
+    if review_due(previous, tokens):
+        report.review(f"Token review (method {previous_method(previous)} -> {METHOD})",
+                      review_rows(previous, tokens, archive_days, kept_archive(archive_path)))
     report.table(f"Lines at {branch}", ("", "code", "comment", "blank", "drift"), rows)
     return output

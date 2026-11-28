@@ -1,6 +1,9 @@
+import re
 import unittest
 
 from clocwork import ui
+
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 class TestFormatting(unittest.TestCase):
@@ -117,8 +120,18 @@ class Clock:
         return self.now
 
 
-def a_run(report, clock):
-    """A three-phase run with a warning, a detail and progress."""
+REVIEW = ("Token review (method 1 -> 2)", [
+    ("archive", "40 days, 4,200 tokens (unchanged); the version 2 archive is kept as token_usage.v2.json"),
+    ("effort", "recorded for 12 of 40 days, 30.0% of tokens"),
+    ("writes", "cache lifetime recorded for 30.0% of cache-write tokens"),
+    ("measured", "$41,203.11 -> $31,406.77"),
+    ("lifetime", "$50,912.40 -> $38,811.02"),
+    ("unpriced", "1,234,567 -> 0 tokens")])
+
+
+def a_run(report, clock, review=None):
+    """A three-phase run with a warning, a detail and progress; `review` is
+    reported after the table, the way the analyser does."""
     report.header("poly", "/tmp/poly-stats")
     with report.phase("Tokens", 1, 3):
         report.detail("scanned", "4 days of Codex CLI logs")
@@ -136,13 +149,15 @@ def a_run(report, clock):
         report.done(["index.html", "115 KB"])
     report.summary(ui.summary_rows(SUMMARY, FIRSTS, "main"))
     report.table("Lines at main", ("", "code"), [("Swift", "98,120")])
+    if review:
+        report.review(*review)
     report.finish("/tmp/poly-stats/index.html")
 
 
 class TestPlain(unittest.TestCase):
-    def run_plain(self, verbose=False):
+    def run_plain(self, verbose=False, review=None):
         out, clock = Stream(), Clock()
-        a_run(ui.Plain(out, verbose, clock=clock), clock)
+        a_run(ui.Plain(out, verbose, clock=clock), clock, review)
         return out.getvalue()
 
     def test_default_lines(self):
@@ -173,6 +188,34 @@ class TestPlain(unittest.TestCase):
             self.assertNotIn("\r", text)
             text.encode("ascii")
 
+    def test_plain_prints_the_review_after_the_summary_without_verbose(self):
+        lines = self.run_plain(review=REVIEW).splitlines()
+        at = lines.index("Token review (method 1 -> 2):")
+        self.assertLess(lines.index("Test code at main: 48,213 of 125,560 code lines (38.4%)"), at)
+        self.assertLess(max(i for i, l in enumerate(lines) if l.startswith("First appearances: ")), at)
+        self.assertEqual(lines[at + 1:], [
+            "  archive: 40 days, 4,200 tokens (unchanged); the version 2 archive is kept as token_usage.v2.json",
+            "  effort: recorded for 12 of 40 days, 30.0% of tokens",
+            "  writes: cache lifetime recorded for 30.0% of cache-write tokens",
+            "  measured: $41,203.11 -> $31,406.77",
+            "  lifetime: $50,912.40 -> $38,811.02",
+            "  unpriced: 1,234,567 -> 0 tokens",
+            "Open: /tmp/poly-stats/index.html"])
+        self.assertNotIn("Lines at main:", lines)           # the review needs no -v, the table does
+
+    def test_the_review_comes_before_the_verbose_table(self):
+        lines = self.run_plain(verbose=True, review=REVIEW).splitlines()
+        self.assertLess(lines.index("Token review (method 1 -> 2):"), lines.index("Lines at main:"))
+
+    def test_a_run_with_no_review_prints_none(self):
+        self.assertNotIn("Token review", self.run_plain())
+
+    def test_the_review_has_no_escape_codes_redraws_or_non_ascii(self):
+        text = self.run_plain(review=REVIEW)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\r", text)
+        text.encode("ascii")
+
     def test_a_phase_that_raises_says_so_and_re_raises(self):
         out = Stream()
         report = ui.Plain(out, clock=Clock())
@@ -183,9 +226,9 @@ class TestPlain(unittest.TestCase):
 
 
 class TestTerminal(unittest.TestCase):
-    def run_terminal(self, verbose=False, unicode=True, width=80):
+    def run_terminal(self, verbose=False, unicode=True, width=80, review=None):
         out, clock = Stream(tty=True), Clock()
-        a_run(ui.Terminal(out, verbose, unicode=unicode, width=width, clock=clock), clock)
+        a_run(ui.Terminal(out, verbose, unicode=unicode, width=width, clock=clock), clock, review)
         return out.getvalue()
 
     def test_phases_redraw_in_place_and_end_with_a_newline(self):
@@ -226,6 +269,46 @@ class TestTerminal(unittest.TestCase):
         text = self.run_terminal()
         self.assertIn("38.4%", text)
         self.assertTrue(text.rstrip("\n").endswith("/tmp/poly-stats/index.html"), text[-80:])
+
+    def test_the_terminal_prints_the_review_rows(self):
+        text = self.run_terminal(width=120, review=REVIEW)
+        self.assertIn("\x1b[1mToken review (method 1 -> 2)\x1b[0m", text)
+        lines = ANSI.sub("", text).split("\n")
+        at = lines.index("  Token review (method 1 -> 2)")
+        self.assertEqual(lines[at - 1], "")                                   # set apart from the summary
+        self.assertTrue(lines[at - 2].startswith("  Agents "), lines[at - 2])   # after its last row
+        # The label column is the summary's: two spaces, ten wide, one space.
+        self.assertEqual(lines[at + 1], "  archive    40 days, 4,200 tokens (unchanged); "
+                                        "the version 2 archive is kept as token_usage.v2.json")
+        self.assertEqual(lines[at + 2:at + 7], [
+            "  effort     recorded for 12 of 40 days, 30.0% of tokens",
+            "  writes     cache lifetime recorded for 30.0% of cache-write tokens",
+            "  measured   $41,203.11 -> $31,406.77",
+            "  lifetime   $50,912.40 -> $38,811.02",
+            "  unpriced   1,234,567 -> 0 tokens"])
+        self.assertEqual(lines[at + 7], "")
+        self.assertEqual(lines[at + 8], "→ /tmp/poly-stats/index.html")
+
+    def test_a_long_review_row_wraps_under_its_own_text(self):
+        lines = ANSI.sub("", self.run_terminal(width=50, review=REVIEW)).split("\n")
+        at = lines.index("  Token review (method 1 -> 2)")
+        effort = next(i for i in range(at + 1, len(lines)) if lines[i].startswith("  effort"))
+        archive = lines[at + 1:effort]
+        self.assertGreater(len(archive), 1)
+        self.assertTrue(archive[0].startswith("  archive    40 days, 4,200 tokens"), archive[0])
+        for more in archive[1:]:
+            self.assertRegex(more, r"^ {13}\S")
+        self.assertEqual(" ".join(archive).split(),
+                         "archive 40 days, 4,200 tokens (unchanged); the version 2 archive is kept as "
+                         "token_usage.v2.json".split())
+        self.assertEqual([t for t in lines[at:] if len(t) >= 50], [])
+
+    def test_a_terminal_run_with_no_review_prints_none(self):
+        self.assertNotIn("Token review", self.run_terminal())
+
+    def test_the_review_comes_before_the_verbose_table_on_a_terminal(self):
+        lines = ANSI.sub("", self.run_terminal(verbose=True, review=REVIEW)).split("\n")
+        self.assertLess(lines.index("  Token review (method 1 -> 2)"), lines.index("  Lines at main"))
 
     def test_a_phase_that_raises_ends_its_line_with_a_cross(self):
         out = Stream(tty=True)
@@ -268,6 +351,13 @@ class TestQuietAndChoose(unittest.TestCase):
         from contextlib import redirect_stdout
         with redirect_stdout(out):
             a_run(ui.Reporter(), clock)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_quiet_prints_no_review(self):
+        out, clock = Stream(), Clock()
+        from contextlib import redirect_stdout
+        with redirect_stdout(out):
+            a_run(ui.Reporter(), clock, REVIEW)
         self.assertEqual(out.getvalue(), "")
 
     def test_choose(self):

@@ -335,6 +335,99 @@ class TestEndToEnd(unittest.TestCase):
                      homes={s.KEY: [self.projects] for s in sources.SOURCES})
         self.assertIn("Test code at main: 11 of 20 code lines (55.0%)", out.getvalue().splitlines())
 
+    def run_plain(self, *extra):
+        """A run whose output is read: not quiet, and the token scan skipped so
+        that the archive a test wrote is the one the analysis reads."""
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main([self.repo, "--no-open", "--no-tokens", "--cache-dir", self.cache] + list(extra),
+                            homes={s.KEY: [self.projects] for s in sources.SOURCES})
+        return code, out.getvalue()
+
+    def archive_two_days(self):
+        days = {}
+        tokens.record(days, "2026-08-05", "claude-opus-5",
+                      {"input": 100, "output": 200, "cache_read": 300, "cache_write": 400})
+        tokens.record(days, "2026-08-06", "claude-opus-5",
+                      {"input": 500, "output": 900, "cache_read": 1000, "cache_write": 600,
+                       "write_5m": 200, "write_1h": 400}, effort="high")
+        os.makedirs(self.ws, exist_ok=True)
+        tokens.save(os.path.join(self.ws, "token_usage.json"), {d: {"claude-code": r} for d, r in days.items()})
+
+    def output_path(self):
+        return os.path.join(self.ws, "full_commit_data.json")
+
+    def tokens_block(self):
+        with open(self.output_path()) as f:
+            return json.load(f)["summary"]["tokens"]
+
+    def make_output_older(self, **changes):
+        """The output as a release before the method was written it."""
+        with open(self.output_path()) as f:
+            data = json.load(f)
+        del data["summary"]["tokens"]["method"]
+        data["summary"]["tokens"].update(changes)
+        with open(self.output_path(), "w") as f:
+            json.dump(data, f)
+
+    def test_the_first_run_over_an_older_output_prints_the_review_once(self):
+        self.assertEqual(self.run_plain()[0], 0)
+        self.archive_two_days()
+        code, out = self.run_plain()                       # the output on disk is method 2: nothing to review
+        self.assertEqual(code, 0)
+        self.assertNotIn("Token review", out)
+        self.assertEqual(self.tokens_block()["method"], 2)
+        self.make_output_older(cost_usd=1.5)
+        code, out = self.run_plain()
+        lines = out.splitlines()
+        self.assertEqual(code, 0)
+        at = lines.index("Token review (method 1 -> 2):")
+        # After the summary, whose lines keep their wording.
+        self.assertLess(lines.index("Test code at main: 11 of 20 code lines (55.0%)"), at)
+        self.assertTrue(any(l.startswith("Tokens: ") for l in lines[:at]), lines)
+        self.assertIn("  archive: 2 days, 4,000 tokens (unchanged)", lines[at + 1:])
+        self.assertIn("  effort: recorded for 1 of 2 days, 75.0% of tokens", lines[at + 1:])
+        self.assertIn("  writes: cache lifetime recorded for 60.0% of cache-write tokens", lines[at + 1:])
+        self.assertIn(f"  measured: $1.50 -> ${self.tokens_block()['cost_usd']:,.2f}", lines[at + 1:])
+        self.assertTrue(any(l.startswith("  lifetime: $") for l in lines[at + 1:]))
+        self.assertIn("  unpriced: 0 -> 0 tokens", lines[at + 1:])
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\r", out)
+        self.assertEqual(self.tokens_block()["method"], 2)
+        self.assertNotIn("Token review", self.run_plain()[1])
+
+    def test_a_fresh_workspace_prints_no_review(self):
+        self.archive_two_days()                            # tokens, but no earlier output to compare with
+        code, out = self.run_plain()
+        self.assertEqual(code, 0)
+        self.assertNotIn("Token review", out)
+        self.assertEqual(self.tokens_block()["measured_total"], 4000)
+
+    def test_a_run_with_no_tokens_either_side_prints_no_review(self):
+        self.assertEqual(self.run_plain()[0], 0)
+        self.make_output_older()
+        self.assertNotIn("Token review", self.run_plain()[1])
+
+    def test_quiet_prints_no_review(self):
+        self.assertEqual(self.run_plain()[0], 0)
+        self.archive_two_days()
+        self.assertEqual(self.run_plain()[0], 0)
+        self.make_output_older()
+        code, out = self.run_plain("-q")
+        self.assertEqual((code, out), (0, ""))
+
+    def test_a_broken_previous_output_does_not_stop_the_run(self):
+        self.assertEqual(self.run_plain()[0], 0)
+        self.archive_two_days()
+        for text in ("{", "", "[]", '{"summary": {"tokens": 5}}'):
+            with self.subTest(text=text):
+                with open(self.output_path(), "w") as f:
+                    f.write(text)
+                code, out = self.run_plain()
+                self.assertEqual(code, 0)
+                self.assertNotIn("Token review", out)
+                self.assertEqual(self.tokens_block()["method"], 2)     # rewritten whole
+
     def test_quiet_and_verbose_cannot_be_combined(self):
         err = io.StringIO()
         with redirect_stderr(err), self.assertRaises(SystemExit) as caught:
