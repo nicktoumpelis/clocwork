@@ -6,6 +6,67 @@ All notable changes to clocwork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The token archive records the effort each turn ran at. It is version 3
+  now: per day, agent, model and effort, each bucket holding the four
+  counters, its turns and, where the log gives them, the cache writes split
+  by how long the cache keeps them (`write_5m`, `write_1h`). Only Claude
+  Code's transcripts record either today; every other agent's tokens are
+  filed under the effort `unrecorded`. A version 1 or 2 archive is read and
+  converted without changing a count, and the first save over it keeps the
+  old file once beside it, as `token_usage.v1.json` or
+  `token_usage.v2.json`. A save that would lower any agent's total for any
+  day is refused with an error and writes nothing. An older clocwork refuses
+  a version 3 archive with an error, as it does any version it does not
+  know, so a workspace shared with one needs it upgraded.
+
+- Claude Code's tokens are tied to the commits they led to. A commit made in
+  a session is found by its author time, which survives an amend or a
+  rebase, and the tokens of the turns that led to it are archived in that
+  day's record, under `commits`. Nothing reads them yet, so no figure on the
+  page changes; they are archived now because transcripts expire.
+
+- A `run` that replaces an output written under older token rules prints a
+  token review once, after its summary: the archive it read, how much of it
+  records the effort and the cache lifetime, and the measured and lifetime
+  cost estimates and the unpriced tokens before and after. `-q` prints
+  nothing, so a quiet first run consumes it. The tokens block of
+  `full_commit_data.json` now carries a `method`, the version of the rules
+  its figures were computed under, which is how a run knows the output it
+  replaces is an older one.
+
+### Changed
+
+- Cache writes are priced by how long the cache keeps them: on a Claude
+  model, 1.25 times the input price for five minutes and 2 times for one
+  hour, where every write was priced at the one-hour price. A write whose
+  lifetime the log does not say, which is every write of every agent but
+  Claude Code and some of its own, is priced at the share of that model's
+  recorded writes that live five minutes, else its family's, else that of
+  the agent's whole archive, and at the one-hour price when none is
+  recorded. A cost estimate can come out lower than before as a result.
+
+- A scan whose record for a day and agent holds as many tokens as the
+  archived one replaces it when it ties at least as many tokens to commits;
+  before, only a larger record replaced it. A day converted from an older
+  archive now takes the efforts its logs still show, and a scan of the same
+  turns that ties fewer tokens to commits leaves the ties already archived
+  alone.
+
+### Fixed
+
+- Claude Sonnet 5.5's cache reads are priced at 0.10 US dollars per million
+  tokens, as its pricing page lists, not 0.20. The page dates no price
+  change, so the corrected price applies to every archived day.
+
+- Claude Fable 5.2, Claude Mythos 5.2 and Claude Haiku 5.5 are priced at
+  their own list prices. Fable 5.2 and Mythos 5.2 were priced as Fable 5 and
+  Mythos 5, which cost more, and Haiku 5.5 was reported as unpriced. Haiku
+  5.5 is priced at its rate for prompts up to 100,000 tokens only, because
+  the archive holds daily sums, not the size of each prompt, so its cost is
+  a lower bound where its prompts ran longer.
+
 ## [0.4.0] - 2026-10-01
 
 ### Added

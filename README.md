@@ -176,7 +176,8 @@ the repository it reports on. Pass `-o DIR` to put it elsewhere.
 foo-stats/
   clocwork.json           which repository this workspace belongs to, and where its sessions ran
   clocwork.toml           optional configuration (see below)
-  token_usage.json        the per-day, per-agent token archive; cannot be regenerated
+  token_usage.json        the token archive, per day, agent, model and effort; cannot be regenerated
+  token_usage.v2.json     the archive as it was before the version 3 conversion, kept once
   full_commit_data.json   the analysis, with the clocwork build that made it
   index.html              the dashboard
   commit_bodies.js        full commit messages, loaded when a row is expanded
@@ -359,7 +360,7 @@ such as `(#42)` is.
 
 The token section appears when the workspace's token archive holds at least
 one day. Each run reads the logs coding agents keep on the machine and
-archives per-day totals, per agent and model, into `token_usage.json`.
+archives per-day totals, per agent, model and effort, into `token_usage.json`.
 
 | Agent | Logs read | Override |
 |---|---|---|
@@ -378,10 +379,23 @@ normal case, not an error.
 
 #### What is kept, and how it reaches commits
 
-Only dates, model names, and token and turn counts reach the archive;
-prompts and replies are never kept. The archive keeps the larger record for
-each day and agent, because agents delete their logs and a day not archived
-in time is gone.
+Only dates, model names, efforts, and token and turn counts reach the
+archive, and for Claude Code the hashes and author times of the commits its
+turns led to (see [Claude Code](#claude-code)); prompts and replies are never
+kept. A day's record is kept per agent and, within it, per model and per
+effort, the effort setting a turn ran at. Only Claude Code's transcripts
+record it: every other agent's tokens, and any Claude Code turn that names
+none, are filed as `unrecorded`. Where a Claude Code turn splits its cache
+writes by how long the cache keeps them (five minutes or an hour), the
+archive keeps the two parts beside the total.
+
+The archive keeps the larger record for each day and agent, because agents
+delete their logs and a day not archived in time is gone. A scan that holds
+more tokens replaces the archived record. One that holds the same replaces it
+only if it ties at least as many of them to commits, so a day converted from
+an older archive takes its efforts from the logs while they still hold all its
+tokens, and a scan of the same turns that ties fewer leaves the ties already
+archived alone.
 
 Tokens land only on the commits of the agent whose logs measured them, split
 across that agent's commits of the day by lines changed. Days here are UTC
@@ -405,10 +419,38 @@ ratio; a record that holds no tokens covers nothing. The result is priced at
 API list prices: each measured day at the prices in force on it, and the
 estimated days at the measured mix. Its electricity is estimated too.
 
-An archive written by an earlier version is read as Claude Code's and
-rewritten in the per-agent shape the next time a scan finds logs. An archive
-of a version this clocwork does not know is refused with an error rather
-than read or overwritten.
+A cache write costs more the longer the cache keeps it, so each is priced by
+its lifetime: on a Claude model, 1.25 times the input price for five minutes
+and 2 times for one hour. Where the log does not say how long a write lives
+(every agent's but Claude Code's, and any Claude Code turn that does not
+split its writes), the write is priced at the share of that model's recorded
+writes that live five minutes, else that of its family (Opus, for Opus 4.8),
+else that of the agent's whole archive, and at the one-hour price when none
+is recorded. Haiku 5.5 is priced at its rate for prompts up to 100,000
+tokens, because the archive holds daily sums, not the size of each prompt, so
+its figure is a lower bound where its prompts ran longer.
+
+The archive is version 3. An older one is read and converted in memory
+without changing a count: version 1, which holds Claude Code's only, is read
+as Claude Code's, and the tokens of versions 1 and 2 are filed as
+`unrecorded`, with no cache-write lifetimes. The file is replaced the next
+time a scan finds logs, and that first save keeps the old one beside it as
+`token_usage.v1.json` or `token_usage.v2.json`; a copy already there is left
+alone. A save that would lower any agent's total for any day is refused with
+an error and writes nothing. An archive of a version this clocwork does not
+know is refused with an error rather than read or overwritten, so an older
+clocwork refuses a version 3 archive.
+
+The `tokens` block of `full_commit_data.json` carries a `method`, which a
+release raises when it changes what the same archive adds up to. A run that
+replaces an output written under an older method, or under none, prints a
+token review once, after its summary: the archive it read, how much of it
+records the effort and the cache lifetime, and the measured and lifetime cost
+estimates and the unpriced tokens before and after. The first run after an
+upgrade prints it, and a `-q` run consumes it without printing it, since it
+writes the output all the same. `tokens` and `render` neither print nor
+consume it, and a workspace with no earlier tokens block to compare with, or
+no measured tokens before or after, has nothing to review.
 
 The sections below say, for each agent, which sessions count, how their
 tokens are read, and which commits they land on.
@@ -432,7 +474,19 @@ folder rather than into the session's own transcript: every
 under `subagents/workflows/<run>/`. A resumed or forked session
 replays its earlier turns into the new transcript, so each assistant turn is
 counted once, by its message id, or its request id or record id where it has
-none.
+none. A turn's effort is the one its record names, and where its usage splits
+the cache writes by lifetime the two parts are archived too.
+
+**Tokens per commit.** Claude Code makes a commit in a shell tool call, so
+the transcript holds the moments just before and after it. clocwork finds
+the commit made in that interval by its author time, and by its subject
+where the interval holds several, and archives the tokens of the session's
+turns that led to it: each turn goes to the commit its session made next,
+shared equally when one call made several. They are kept in that day's Claude
+Code record, under `commits`, as a view of tokens the record already counts,
+so no total changes. Nothing reads them yet: the page and the commit table
+still split a day's tokens by lines changed, as above. They are archived now
+because transcripts expire.
 
 **Commits.** Claude Code's tokens land on the commits whose trailers credit
 Claude. Any Claude model is recognised, and a trailer naming none reads as

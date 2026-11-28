@@ -309,8 +309,10 @@ def energy_estimate(counters, measured_total, lifetime_total):
 # sub-agents write their cache at five minutes and a main session's writes are
 # almost all one-hour ones; the archive keeps the split where the log gives it
 # (write_5m, write_1h), and cost_estimate prices the writes whose lifetime the
-# log does not say at the recorded share, else at the one-hour price. Long
-# context carries no premium on these models.
+# log does not say at the recorded share, else at the one-hour price. The 1M
+# context window carries no premium on Claude 4.6 and later, except on Haiku
+# 5.5, whose prompts over 100,000 tokens cost five times as much: its figure
+# here is a lower bound where its prompts run past that.
 #
 # OpenAI: developers.openai.com/api/docs/pricing, standard tier, 2026-09-16.
 # Cache writes have a price of their own from GPT-5.6 on; earlier models list
