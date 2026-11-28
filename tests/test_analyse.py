@@ -878,6 +878,16 @@ class TestCostEstimate(unittest.TestCase):
         haiku = an.cost_estimate(day_one | self.archive("claude-haiku-4-5", date="2026-08-07", cache_write=1_000_000))
         self.assertAlmostEqual(haiku["measured_usd"] - base, 0.7 * 1.25 + 0.3 * 2)
 
+    def test_the_share_of_a_model_the_archive_does_not_hold_falls_through_like_any_other(self):
+        # claude-opus-5 recorded 400,000 of 1,000,000 as 5-minute; gpt-5.6-sol all 1-hour.
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        a["2026-08-06"]["models"] |= self.archive(
+            "gpt-5.6-sol", cache_write=1_000_000, write_1h=1_000_000)["2026-08-06"]["models"]
+        share = an.five_minute_shares(a)
+        self.assertAlmostEqual(share("claude-opus-4-8"), 0.4)       # its family's
+        self.assertAlmostEqual(share("claude-haiku-4-5"), 0.2)      # no family held: the source's
+        self.assertEqual(an.five_minute_shares({})("claude-opus-5"), 0.0)
+
     def test_a_models_own_share_wins_over_its_familys_however_the_id_is_spelled(self):
         # claude-opus-5 recorded 0.4 5-minute; claude-opus-4-8 recorded all 1-hour, so the family's is 0.2.
         day_one = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)

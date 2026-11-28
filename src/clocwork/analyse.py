@@ -475,7 +475,8 @@ def five_minute_shares(archive_days):
     and 1-hour ones, across every day and effort given. A model with none
     recorded takes the share of its family (claude-opus for claude-opus-4-8),
     and a family with none the share of everything recorded, which is 0 when
-    nothing is. Ids are compared as price_id spells them, so one model's
+    nothing is. A model the archive does not hold at all falls through the
+    same way. Ids are compared as price_id spells them, so one model's
     spellings count as one.
     """
     by_model, by_family, overall = {}, {}, [0, 0]
@@ -488,7 +489,7 @@ def five_minute_shares(archive_days):
                 totals[1] += recorded[1]
 
     def share(model):
-        for totals in (by_model[price_id(model)], by_family[family(model)], overall):
+        for totals in (by_model.get(price_id(model), (0, 0)), by_family.get(family(model), (0, 0)), overall):
             if totals[0] + totals[1]:
                 return totals[0] / (totals[0] + totals[1])
         return 0.0
