@@ -9,9 +9,10 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from clocwork import cli, sources, tokens
+from clocwork import cli, paths, sources, tokens
 from clocwork.sources import codex, gemini
 from tests import agent_logs, repo_fixture as fx
+from tests.test_sources import turn, write_transcripts
 
 HAVE_CLOC = shutil.which("cloc") is not None
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -395,6 +396,32 @@ class TestEndToEnd(unittest.TestCase):
         self.assertNotIn("\r", out)
         self.assertEqual(self.tokens_block()["method"], 2)
         self.assertNotIn("Token review", self.run_plain()[1])
+
+    def test_a_run_over_a_version_2_archive_converts_it_and_names_the_kept_copy(self):
+        self.assertEqual(self.run_plain()[0], 0)
+        self.make_output_older()                           # an output from before the method was written
+        archive = os.path.join(self.ws, "token_usage.json")
+        with open(archive, "w") as f:
+            json.dump({"version": 2, "days": {"2026-08-05": {"claude-code": {"turns": 3, "models": {
+                "claude-opus-4-8": {"input": 10, "output": 20, "cache_read": 30, "cache_write": 40}}}}}}, f)
+        with open(archive, "rb") as f:
+            original = f.read()
+        write_transcripts(os.path.join(self.projects, paths.claude_project_dir(self.repo)),
+                          {"s1.jsonl": [turn("msg_1", "2026-08-06", effort="high")]})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main([self.repo, "--no-open", "--cache-dir", self.cache],
+                            homes={s.KEY: [] for s in sources.SOURCES} | {"claude-code": [self.projects]})
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 0)
+        at = lines.index("Token review (method 1 -> 2):")
+        # 100 tokens archived as version 2, and 1,111 in the transcript's one turn.
+        self.assertIn("  archive: 2 days, 1,211 tokens (was 0); the version 2 archive is kept as token_usage.v2.json",
+                      lines[at + 1:])
+        with open(archive) as f:
+            self.assertEqual(json.load(f)["version"], 3)
+        with open(os.path.join(self.ws, "token_usage.v2.json"), "rb") as f:
+            self.assertEqual(f.read(), original)
 
     def test_a_fresh_workspace_prints_no_review(self):
         self.archive_two_days()                            # tokens, but no earlier output to compare with

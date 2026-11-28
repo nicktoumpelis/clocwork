@@ -382,6 +382,62 @@ class TestArchiveRoundTrip(unittest.TestCase):
             with open(os.path.join(d, "token_usage.v1.json")) as f:
                 self.assertEqual(json.load(f), {"version": 1, "days": v1})
 
+    def test_archiving_over_a_version_2_file_converts_it_and_loses_no_count(self):
+        # One turn() is input 1, output 10, cache read 1,000 and cache write 100: 1,111 tokens.
+        turn_counts = {"input": 1, "output": 10, "cache_read": 1000, "cache_write": 100}
+        v2 = {"version": 2, "days": {
+            "2026-08-01": {"claude-code": old_day(500)},                                   # absent from the scan
+            "2026-08-02": {"claude-code": old_day(50000)},                                 # the scan finds less
+            "2026-08-03": {"claude-code": {"turns": 1, "models": {"claude-opus-5": turn_counts}}},  # the same
+        }}
+        with tempfile.TemporaryDirectory() as d:
+            projects = os.path.join(d, "projects")
+            repo = os.path.join(d, "MyApp")
+            write_transcripts(os.path.join(projects, paths.claude_project_dir(repo)), {"a.jsonl": [
+                turn("m2", "2026-08-02", effort="high"),
+                turn("m3", "2026-08-03", effort="high"),
+                turn("m4", "2026-08-04", effort="high"),                                   # only in the scan
+            ]})
+            path = os.path.join(d, "token_usage.json")
+            kept = os.path.join(d, "token_usage.v2.json")
+            self.write_raw(path, v2)
+            with open(path, "rb") as f:
+                original = f.read()
+
+            tu.archive(repo, path, src.SOURCES, homes=claude_only(projects), report=ui.Reporter())
+            with open(path) as f:
+                self.assertEqual(json.load(f)["version"], 3)
+            with open(kept, "rb") as f:
+                self.assertEqual(f.read(), original)
+            days = tu.load(path)
+            self.assertEqual(sorted(days), ["2026-08-01", "2026-08-02", "2026-08-03", "2026-08-04"])
+            for date, sources in v2["days"].items():
+                for source, record in sources.items():
+                    counts = tu.model_counts(days[date][source])
+                    for model, old in record["models"].items():
+                        for k in tu.COUNTERS:
+                            with self.subTest(date=date, model=model, counter=k):
+                                self.assertGreaterEqual(counts[model][k], old[k])
+
+            def efforts(date):
+                return {effort for _, effort, _ in tu.buckets(days[date]["claude-code"])}
+            self.assertEqual(tu.model_counts(days["2026-08-01"]["claude-code"]), old_day(500)["models"])
+            self.assertEqual(efforts("2026-08-01"), {"unrecorded"})
+            self.assertEqual(tu.model_counts(days["2026-08-02"]["claude-code"]), old_day(50000)["models"])
+            self.assertEqual(efforts("2026-08-02"), {"unrecorded"})       # the archived record, whole
+            self.assertEqual(efforts("2026-08-03"), {"high"})             # the scan's, on an equal total
+            self.assertEqual(tu.source_total(days["2026-08-03"]["claude-code"]), 1111)
+            self.assertEqual(efforts("2026-08-04"), {"high"})
+
+            with open(path, "rb") as f:
+                converted = f.read()
+            tu.archive(repo, path, src.SOURCES, homes=claude_only(projects), report=ui.Reporter())
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), converted)
+            with open(kept, "rb") as f:
+                self.assertEqual(f.read(), original)
+            self.assertEqual(sorted(os.listdir(d)), ["projects", "token_usage.json", "token_usage.v2.json"])
+
     def test_an_unknown_version_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "token_usage.json")
