@@ -393,22 +393,53 @@ def _layout(value, level=0, key=None):
 def _keep(path, version):
     """Copy the archive at `path`, as it is, to its kept_copy for `version`,
     unless one is there already: it is the only copy of the older archive, so
-    the first is never overwritten. Returns the copy it made, or None."""
+    the first is never overwritten. Returns the copy it made, or None.
+
+    The copy is written to a temporary file beside the archive and then hard
+    linked to its name, which fails when the name exists, so the name only
+    ever holds a whole copy: a process killed mid-write leaves no truncated
+    copy that every later save would take for the kept one. Where the
+    filesystem has no hard links, the copy is written in place under an
+    exclusive create instead. Whatever goes wrong, the temporary file goes.
+    """
     with open(path, "rb") as f:
         original = f.read()
     kept = kept_copy(path, version)
+    tmp = tempfile.NamedTemporaryFile(mode="wb", dir=os.path.dirname(path) or ".", delete=False)
+    made = None
     try:
-        out = open(kept, "xb")
+        with tmp:
+            tmp.write(original)
+        os.chmod(tmp.name, 0o644)
+        try:
+            os.link(tmp.name, kept)
+            made = kept
+        except FileExistsError:
+            pass
+        except OSError:
+            made = _write_new(kept, original)
+        _discard(tmp.name)
+    except BaseException:
+        _discard(made, tmp.name)
+        raise
+    return made
+
+
+def _write_new(name, data):
+    """Write `data` to a file `name` that must not exist yet, mode 0644: the
+    name, or None when it exists already. A failure removes what it wrote."""
+    try:
+        out = open(name, "xb")
     except FileExistsError:
         return None
     try:
         with out:
-            out.write(original)
-        os.chmod(kept, 0o644)
+            out.write(data)
+        os.chmod(name, 0o644)
     except BaseException:
-        _discard(kept)
+        _discard(name)
         raise
-    return kept
+    return name
 
 
 def _discard(*files):

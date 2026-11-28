@@ -1,4 +1,5 @@
 import copy
+import errno
 import json
 import os
 import tempfile
@@ -436,6 +437,60 @@ class TestArchiveRoundTrip(unittest.TestCase):
             tu.save(path, tu.load(path))                 # version 3 over version 3: no copy
             self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}})
             tu.save(path, tu.load(path))                 # a kept copy is never overwritten
+            with open(kept) as f:
+                self.assertEqual(f.read(), "mine")
+            self.assertEqual(sorted(os.listdir(d)), ["token_usage.json", "token_usage.v2.json"])
+
+    def test_a_copy_that_fails_while_it_is_written_leaves_no_copy_and_no_temporary_file(self):
+        # The kept name must not exist until the copy is whole: a process
+        # killed mid-write would otherwise leave a truncated copy that no
+        # later save replaces.
+        real = tempfile.NamedTemporaryFile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            kept = os.path.join(d, "token_usage.v2.json")
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}})
+            with open(path, "rb") as f:
+                before = f.read()
+            seen = []
+
+            def failing(*args, **kwargs):
+                made = real(*args, **kwargs)
+                if "b" in kwargs.get("mode", args[0] if args else "w+b"):
+                    def write(data):
+                        made.file.write(data[:10])
+                        made.file.flush()
+                        seen.append(os.path.exists(kept))
+                        raise OSError("disk full")
+                    made.write = write
+                return made
+            with mock.patch.object(tu.tempfile, "NamedTemporaryFile", side_effect=failing):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    tu.save(path, tu.load(path))
+            self.assertEqual(seen, [False])
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_where_hard_links_are_not_supported_the_copy_is_written_in_place(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            kept = os.path.join(d, "token_usage.v2.json")
+            old = {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}}
+            self.write_raw(path, old)
+            with open(path, "rb") as f:
+                original = f.read()
+            with mock.patch.object(tu.os, "link", side_effect=OSError(errno.EPERM, "not supported")) as link:
+                tu.save(path, tu.load(path))
+                link.assert_called_once()
+                with open(kept, "rb") as f:
+                    self.assertEqual(f.read(), original)
+                self.assertEqual(os.stat(kept).st_mode & 0o777, 0o644)
+                self.assertEqual(sorted(os.listdir(d)), ["token_usage.json", "token_usage.v2.json"])
+                with open(kept, "w") as f:
+                    f.write("mine")
+                self.write_raw(path, old)
+                tu.save(path, tu.load(path))             # still never overwritten
             with open(kept) as f:
                 self.assertEqual(f.read(), "mine")
             self.assertEqual(sorted(os.listdir(d)), ["token_usage.json", "token_usage.v2.json"])
