@@ -198,6 +198,35 @@ class TestResolve(unittest.TestCase):
     def test_a_commit_outside_every_bracket_is_ignored(self):
         self.assertEqual(ties.resolve({"c1": (T + 100, T + 101, 'git commit -m "Add parser"')}, [self.A]), {})
 
+    def test_copies_of_one_commit_under_two_hashes_are_one_commit_the_lowest_hash(self):
+        # A cherry-pick, a rebase whose source ref survives or a backup branch:
+        # the same author time and subject under another hash.
+        low, high = ties.Commit("1" * 40, T, "Add parser"), ties.Commit("9" * 40, T, "Add parser")
+        for commits in ([low, high], [high, low]):
+            with self.subTest(first=commits[0].hash[0]):
+                self.assertEqual(ties.resolve({"c1": (T - 1, T + 1, 'git commit -q -m "Add parser"')}, commits),
+                                 {"c1": [low]})
+                # Unnamed, the two copies were two candidates and neither was given.
+                self.assertEqual(ties.resolve({"c1": (T - 1, T + 1, "git commit -q -F msg")}, commits),
+                                 {"c1": [low]})
+
+    def test_commits_of_one_second_with_other_subjects_are_not_copies(self):
+        same_subject_later = ties.Commit("0" * 40, T + 1, "Add parser")
+        cmd = 'git commit -q -m "Add parser" && git commit -q -m "Fix lexer"'
+        self.assertEqual(ties.resolve({"c1": (T - 1, T + 2, cmd)}, [self.B, self.A, same_subject_later]),
+                         {"c1": [self.A, self.B, same_subject_later]})
+
+    def test_two_calls_that_both_name_a_commit_both_get_it(self):
+        # One call replayed by a resumed session under another id.
+        calls = {"c1": (T - 1, T + 1, 'git commit -q -m "Add parser"'),
+                 "c2": (T - 2, T + 1, 'git commit -q -m "Add parser"')}
+        self.assertEqual(ties.resolve(calls, [self.A]), {"c1": [self.A], "c2": [self.A]})
+
+    def test_a_call_with_two_candidates_gets_none_and_one_with_a_sole_candidate_gets_it(self):
+        later = ties.Commit("c" * 40, T + 10, "Fix lexer")
+        calls = {"wide": (T - 1, T + 11, "git commit -q -F m"), "narrow": (T - 1, T + 1, "git commit -q -F m")}
+        self.assertEqual(ties.resolve(calls, [self.A, later]), {"narrow": [self.A]})
+
     def test_no_calls_resolve_nothing(self):
         self.assertEqual(ties.resolve({}, [self.A]), {})
         self.assertEqual(ties.resolve({"c1": (T, T, "git commit")}, []), {})

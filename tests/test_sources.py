@@ -687,6 +687,32 @@ class TestClaudeCodeTies(unittest.TestCase):
             self.assertEqual(sum(part[k] for part in parts), bucket[k], k)
         self.assertEqual(sum(tu.source_total(day["commits"][h]) for h in hashes.values()), 2 * TOKENS)
 
+    def test_a_commit_copied_to_another_branch_is_tied_whole_under_one_hash(self):
+        # The call names the commit, or reads its message from a file.
+        for command in ('git commit -q -m "Add parser"', "git commit -q -F msg"):
+            with self.subTest(command=command):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo, d = make_repo(os.path.join(tmp, "MyApp")), os.path.join(tmp, "projects")
+                    parent = make_commit(repo, "Start", TIE_DAY + "T11:00:00+00:00")
+                    h = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+                    fx._git(repo, "checkout", "-q", "-b", "other", parent)
+                    fx._git(repo, "cherry-pick", h, date=TIE_DAY + "T12:40:00+00:00")
+                    copy = fx._git(repo, "rev-parse", "HEAD")
+                    # The premise: two hashes of one author time and subject, both on a ref.
+                    self.assertNotEqual(copy, h)
+                    self.assertEqual(fx._git(repo, "log", "-1", "--format=%at%n%s", copy),
+                                     fx._git(repo, "log", "-1", "--format=%at%n%s", h))
+                    self.assertEqual(sum(c.subject == "Add parser" for c in ties.repo_commits(repo)), 2)
+                    write_transcripts(d, {"s1.jsonl": [
+                        tie_turn("msg_t1", "12:00:00"),
+                        tie_turn("msg_t2", "12:05:00"),
+                        tie_call("toolu_c1", "12:09:58", command),
+                        call_result("toolu_c1", TIE_DAY, "12:10:01"),
+                    ]})
+                    tied = cc.scan_directories([d], repo=repo).days[TIE_DAY].get("commits", {})
+                self.assertEqual(list(tied), [min(h, copy)])
+                self.assertEqual(tu.source_total(tied[min(h, copy)]), 3 * TOKENS)
+
     def test_a_turn_with_no_id_is_tied_in_its_own_session_only(self):
         hashes, days = self.scan(no_ids)
         day = days[TIE_DAY]

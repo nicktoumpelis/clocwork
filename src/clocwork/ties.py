@@ -95,8 +95,20 @@ def resolve(calls, commits):
     its bracket that no call named, when there is exactly one and no other
     such call has the same sole candidate; two calls that could equally have
     made a commit are told apart by nothing, so neither gets it.
+
+    Commits with the same author time and subject are taken as one, under
+    the lowest of their hashes, before either pass. They are copies of one
+    commit, which every ref lists (a cherry-pick, a rebase whose source ref
+    survives, a backup branch), and the analysis meets a tie by its hash or,
+    failing that, by its author time, so either copy's hash serves. Kept
+    apart, they would split every turn between them, or, unnamed, be two
+    candidates and lose the tie. The accepted cost: two genuinely different
+    commits made in the same second with the same subject are one tie.
     """
-    ordered = sorted(commits, key=lambda c: (c.at, c.hash))
+    copies = {}
+    for c in sorted(commits, key=lambda c: c.hash):
+        copies.setdefault((c.at, c.subject), c)
+    ordered = sorted(copies.values(), key=lambda c: (c.at, c.hash))
     times = [c.at for c in ordered]
     inside = {}
     for call, (start, end, _command) in calls.items():
