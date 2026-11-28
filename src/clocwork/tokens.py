@@ -108,6 +108,18 @@ def additive(input=0, output=0, cache_read=0, cache_write=0):
             "cache_read": max(0, count(cache_read)), "cache_write": max(0, count(cache_write))}
 
 
+def writes(cache_write, five_minute, one_hour):
+    """A turn's cache writes split by how long the cache keeps them, as the
+    WRITES a bucket carries. The two parts are counts as `count` reads them,
+    floored at zero, and never exceed the cache write they divide: the
+    five-minute part is held to the whole, the hour part to what is left, so
+    a log that overshoots cannot make a lifetime total exceed `cache_write`.
+    A part the log does not give is zero."""
+    whole = max(0, count(cache_write))
+    short = min(max(0, count(five_minute)), whole)
+    return {"write_5m": short, "write_1h": min(max(0, count(one_hour)), whole - short)}
+
+
 def inclusive(prompt=0, output=0, cached=0, cache_write=0):
     """The four counters from a provider whose prompt count already contains
     its cached and cache-written tokens (OpenAI and most compatible APIs).

@@ -88,10 +88,14 @@ def scan_directory(directory):
 
 
 def scan_directories(directories):
-    """Per-day, per-model token totals for every transcript in `directories`,
-    each turn counted once across all of them. An item is a directory, or
-    (directory, since, until): only turns on those UTC days, inclusive,
-    count from it, and a bound of None is open."""
+    """Per-day token totals, in a bucket per model and effort, for every
+    transcript in `directories`, each turn counted once across all of them.
+    An item is a directory, or (directory, since, until): only turns on those
+    UTC days, inclusive, count from it, and a bound of None is open.
+
+    A turn's effort is the record's own "effort", and a turn without a usable
+    one is filed as unrecorded. Where the turn splits its cache writes by
+    lifetime (usage "cache_creation"), the bucket also holds the parts."""
     days = {}
     seen = set()
     malformed = skipped = 0
@@ -136,7 +140,16 @@ def scan_directories(directories):
                     # A turn that used no tokens, such as the "<synthetic>" turns
                     # Claude Code writes, is not a response.
                     if any(counts.values()):
-                        tokens.record(days, date, msg.get("model"), counts)
+                        # The cache writes' lifetimes, where the turn splits them.
+                        # Anything else under "cache_creation" says nothing.
+                        split = usage.get("cache_creation")
+                        if isinstance(split, dict):
+                            counts.update(tokens.writes(
+                                counts["cache_write"], split.get("ephemeral_5m_input_tokens"),
+                                split.get("ephemeral_1h_input_tokens")))
+                        # The record's own effort; record() reads a value that is
+                        # not a name as unrecorded.
+                        tokens.record(days, date, msg.get("model"), counts, effort=rec.get("effort"))
 
         except OSError:
             skipped += 1        # deleted after listing, or not readable

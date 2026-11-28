@@ -620,6 +620,13 @@ class TestCounters(unittest.TestCase):
                          {"input": 0, "output": 5, "cache_read": 0, "cache_write": 0})
         self.assertEqual(tu.inclusive(prompt=100, output=5, cached=False)["input"], 100)
 
+    def test_writes_never_exceed_the_cache_write_count(self):
+        self.assertEqual(tu.writes(100, 30, 70), {"write_5m": 30, "write_1h": 70})
+        self.assertEqual(tu.writes(100, 30, None), {"write_5m": 30, "write_1h": 0})
+        self.assertEqual(tu.writes(100, 150, 70), {"write_5m": 100, "write_1h": 0})
+        self.assertEqual(tu.writes(100, 60, 70), {"write_5m": 60, "write_1h": 40})
+        self.assertEqual(tu.writes(100, -5, "x"), {"write_5m": 0, "write_1h": 0})
+
     def test_counters_never_go_negative(self):
         self.assertEqual(tu.inclusive(prompt=10, cached=40)["input"], 0)
         self.assertEqual(tu.additive(-3)["input"], 0)

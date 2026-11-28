@@ -10,11 +10,20 @@ from clocwork.sources import claude_code as cc
 from clocwork.sources import codex, copilot, gemini, kilo
 
 
-def turn(msg_id, date, model="claude-opus-5", output=10, cache_read=1000):
-    """One assistant record in the shape Claude Code writes."""
-    return json.dumps({
+# A turn() argument left out, as against one passed as None: the first writes
+# no key at all, the second writes JSON null, and a reader meets both.
+ABSENT = object()
+
+
+def turn(msg_id, date, model="claude-opus-5", output=10, cache_read=1000,
+         effort=ABSENT, cache_creation=ABSENT, time="12:00:00"):
+    """One assistant record in the shape Claude Code writes. `effort` is the
+    record's top-level effort and `cache_creation` the usage's split of its
+    cache writes by lifetime; each is written as given, of any JSON type,
+    and left out when not passed."""
+    rec = {
         "type": "assistant",
-        "timestamp": date + "T12:00:00.000Z",
+        "timestamp": date + "T" + time + ".000Z",
         "uuid": msg_id + "-uuid",
         "message": {
             "id": msg_id,
@@ -26,7 +35,12 @@ def turn(msg_id, date, model="claude-opus-5", output=10, cache_read=1000):
                 "cache_creation_input_tokens": 100,
             },
         },
-    })
+    }
+    if effort is not ABSENT:
+        rec["effort"] = effort
+    if cache_creation is not ABSENT:
+        rec["message"]["usage"]["cache_creation"] = cache_creation
+    return json.dumps(rec)
 
 
 def write_transcripts(directory, files):
@@ -170,6 +184,68 @@ class TestClaudeCodeScan(unittest.TestCase):
             self.assertEqual(sorted(days["2026-08-06"]["models"]), ["claude-fable-5-1", "claude-opus-5"])
             self.assertEqual(tu.model_counts(days["2026-08-06"])["claude-opus-5"],
                              {"input": 1, "output": 10, "cache_read": 1000, "cache_write": 100})
+
+    def test_two_models_at_two_efforts_in_one_session_are_four_buckets(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_transcripts(d, {"a.jsonl": [
+                turn("a", "2026-11-20", model="claude-sonnet-5-5", effort="high"),
+                turn("b", "2026-11-20", model="claude-sonnet-5-5", effort="xhigh"),
+                turn("c", "2026-11-20", model="claude-opus-5-5", effort="high"),
+                turn("d", "2026-11-20", model="claude-opus-5-5", effort="medium"),
+            ]})
+            day = cc.scan_directory(d).days["2026-11-20"]
+        self.assertEqual({(m, e) for m, e, _ in tu.buckets(day)},
+                         {("claude-sonnet-5-5", "high"), ("claude-sonnet-5-5", "xhigh"),
+                          ("claude-opus-5-5", "high"), ("claude-opus-5-5", "medium")})
+        self.assertEqual(day["turns"], 4)
+
+    def test_a_turn_without_a_usable_effort_is_unrecorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_transcripts(d, {"a.jsonl": [
+                turn("a", "2026-11-20"),                      # no effort key at all
+                turn("b", "2026-11-20", effort=None),
+                turn("c", "2026-11-20", effort=""),
+                turn("d", "2026-11-20", effort=3),
+                turn("e", "2026-11-20", effort={"a": 1}),
+            ]})
+            day = cc.scan_directory(d).days["2026-11-20"]
+        self.assertEqual(list(day["models"]["claude-opus-5"]), ["unrecorded"])
+        self.assertEqual(day["models"]["claude-opus-5"]["unrecorded"]["turns"], 5)
+
+    def test_cache_writes_are_split_by_lifetime_when_the_turn_says(self):
+        # The second turn writes 100 tokens too but does not say for how long,
+        # so only the first turn's 100 are split.
+        with tempfile.TemporaryDirectory() as d:
+            write_transcripts(d, {"a.jsonl": [
+                turn("a", "2026-11-20", effort="high",
+                     cache_creation={"ephemeral_5m_input_tokens": 40, "ephemeral_1h_input_tokens": 60}),
+                turn("b", "2026-11-20", effort="high"),
+            ]})
+            day = cc.scan_directory(d).days["2026-11-20"]
+        b = day["models"]["claude-opus-5"]["high"]
+        self.assertEqual((b["cache_write"], b["write_5m"], b["write_1h"]), (200, 40, 60))
+
+    def test_a_cache_creation_that_is_not_a_breakdown_records_no_lifetime(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_transcripts(d, {"a.jsonl": [
+                turn("a", "2026-11-20", effort="high", cache_creation=7),
+                turn("b", "2026-11-20", effort="high", cache_creation="x"),
+                turn("c", "2026-11-20", effort="high", cache_creation=[]),
+                turn("d", "2026-11-20", effort="high", cache_creation={"ephemeral_5m_input_tokens": "many"}),
+            ]})
+            day = cc.scan_directory(d).days["2026-11-20"]
+        b = day["models"]["claude-opus-5"]["high"]
+        self.assertEqual((b["cache_write"], b.get("write_5m", 0), b.get("write_1h", 0)), (400, 0, 0))
+
+    def test_lifetimes_that_overshoot_are_held_to_the_cache_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_transcripts(d, {"a.jsonl": [
+                turn("a", "2026-11-20", effort="high",
+                     cache_creation={"ephemeral_5m_input_tokens": 90, "ephemeral_1h_input_tokens": 90}),
+            ]})
+            day = cc.scan_directory(d).days["2026-11-20"]
+        b = day["models"]["claude-opus-5"]["high"]
+        self.assertEqual((b["cache_write"], b["write_5m"], b["write_1h"]), (100, 90, 10))
 
     def test_replayed_message_ids_are_counted_once(self):
         with tempfile.TemporaryDirectory() as d:
