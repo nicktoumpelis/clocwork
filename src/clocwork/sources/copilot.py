@@ -440,14 +440,6 @@ def everything(days):
     return sum(tokens.source_total(day) for day in days.values())
 
 
-def add_days(days, more):
-    """Add one session's days to the scan's."""
-    for date, day in more.items():
-        for model, counts in day["models"].items():
-            tokens.record(days, date, model, counts, turns=0)
-        days.setdefault(date, {"turns": 0, "models": {}})["turns"] += day["turns"]
-
-
 def scan(repo, homes):
     """The repository's Copilot CLI usage, or None when no session in the
     homes belongs to it and none was unreadable.
@@ -530,14 +522,14 @@ def scan(repo, homes):
         malformed += archive_calls(from_rows, stored.get(key, {}).values())
         if rows_only:
             if key in stored:
-                add_days(days, from_rows)
+                tokens.add_days(days, from_rows)
             elif from_logs:
                 # Its snapshots carry tokens its rows should have. A session
                 # that called no model has neither, and nothing to hold.
                 held += 1
             continue
         rows_win = everything(from_rows) >= everything(from_logs)
-        add_days(days, from_rows if rows_win else from_logs)
+        tokens.add_days(days, from_rows if rows_win else from_logs)
     if not belonged and not skipped:
         return None
     return tokens.ScanResult(days, malformed, skipped, held)

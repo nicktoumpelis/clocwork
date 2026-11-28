@@ -259,7 +259,8 @@ class TestFixtureStores(unittest.TestCase):
         cls.tmp.cleanup()
 
     def models(self, date):
-        return self.result.days.get(date, {}).get("models", {})
+        day = self.result.days.get(date)
+        return tokens.model_counts(day) if day else {}
 
     def test_nothing_was_unreadable(self):
         self.assertEqual(self.result.skipped, 0)
@@ -342,7 +343,7 @@ class TestFixtureStores(unittest.TestCase):
         # The copy sits in a real session, carries 999,999 input and an id
         # minted a day after the message it copies.
         self.assertNotIn("2026-03-05", self.result.days)
-        every = {v for day in self.result.days.values() for c in day["models"].values() for v in c.values()}
+        every = {v for day in self.result.days.values() for c in tokens.model_counts(day).values() for v in c.values()}
         self.assertNotIn(999_999, every)
 
     def test_a_record_the_migration_copied_is_counted_once(self):
@@ -540,7 +541,7 @@ class TestTheV2Table(unittest.TestCase):
                                           "path": {"cwd": self.repo, "root": self.repo}}}],
         })
         days, _ = scanned(self.repo, [self.home])
-        self.assertEqual(days[utc_day(AT)]["models"]["anthropic/claude-sonnet-5"],
+        self.assertEqual(tokens.model_counts(days[utc_day(AT)])["anthropic/claude-sonnet-5"],
                          {"input": 1_000, "output": 140, "cache_read": 0, "cache_write": 0})
 
     def test_v1_rows_in_one_database_and_v2_rows_in_another_are_one_call(self):
@@ -561,7 +562,7 @@ class TestTheV2Table(unittest.TestCase):
                    [(make_id("msg", AT, 1, "v2rowhere0"), AT)])
         days, _ = scanned(self.repo, [self.home])
         self.assertEqual([day["turns"] for day in days.values()], [1])
-        self.assertEqual(days[utc_day(AT)]["models"]["anthropic/claude-sonnet-5"]["input"], 1_000)
+        self.assertEqual(tokens.model_counts(days[utc_day(AT)])["anthropic/claude-sonnet-5"]["input"], 1_000)
 
 
     def test_a_v1_record_with_no_usage_does_not_hide_the_v2_rows(self):
@@ -578,7 +579,7 @@ class TestTheV2Table(unittest.TestCase):
                                  "time": {"created": AT}, "tokens": zero,
                                  "path": {"cwd": self.repo, "root": self.repo}}}])
         days, _ = scanned(self.repo, [self.home])
-        self.assertEqual(days[utc_day(AT)]["models"]["anthropic/claude-sonnet-5"]["input"], 1_000)
+        self.assertEqual(tokens.model_counts(days[utc_day(AT)])["anthropic/claude-sonnet-5"]["input"], 1_000)
 
     def test_a_database_of_only_the_v2_tables_is_read(self):
         # A channel database a V2-only release wrote has no message table at
@@ -596,7 +597,7 @@ class TestTheV2Table(unittest.TestCase):
         })
         days, skipped = scanned(self.repo, [self.home])
         self.assertEqual(skipped, 0)
-        self.assertEqual(days[utc_day(AT)]["models"]["anthropic/claude-sonnet-5"]["input"], 1_000)
+        self.assertEqual(tokens.model_counts(days[utc_day(AT)])["anthropic/claude-sonnet-5"]["input"], 1_000)
 
 
 class TestDamagedAndDuplicated(unittest.TestCase):
@@ -656,7 +657,7 @@ class TestDamagedAndDuplicated(unittest.TestCase):
         })
         days, _ = scanned(self.repo, [self.home])
         self.assertEqual([day["turns"] for day in days.values()], [1])
-        self.assertEqual(days[utc_day(AT)]["models"]["openai/gpt-5.3-codex"]["input"], 1_000)
+        self.assertEqual(tokens.model_counts(days[utc_day(AT)])["openai/gpt-5.3-codex"]["input"], 1_000)
 
     def test_every_step_of_a_message_is_counted(self):
         # A message's own tokens are overwritten by its latest step, so the
@@ -680,7 +681,7 @@ class TestDamagedAndDuplicated(unittest.TestCase):
                       "data": {"type": "step-start", "tokens": USAGE}}],
         })
         days, _ = scanned(self.repo, [self.home])
-        self.assertEqual(days[utc_day(AT)]["models"]["openai/gpt-5.3-codex"]["input"], 2_000)
+        self.assertEqual(tokens.model_counts(days[utc_day(AT)])["openai/gpt-5.3-codex"]["input"], 2_000)
         self.assertEqual(days[utc_day(AT)]["turns"], 2)
 
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The token archive: per-day, per-model totals that outlive the agent logs
-they were measured from.
+"""The token archive: per-day totals, by source, model and effort, that outlive
+the agent logs they were measured from.
 
 Coding agents keep their logs for a limited time (Claude Code for about 30
 days), and once a log is gone the tokens it recorded cannot be recovered from
@@ -24,8 +24,15 @@ from datetime import datetime, timezone
 from clocwork import ui
 
 COUNTERS = ("input", "output", "cache_read", "cache_write")
+# How long a cache write lives. Only some providers say; a bucket carries them
+# beside the four counters, never inside them, so no total counts one twice.
+WRITES = ("write_5m", "write_1h")
+# The effort of a turn whose log does not say.
+UNRECORDED = "unrecorded"
 
-# days: {date: {"turns", "models"}}; malformed: lines that did not parse;
+# days: {date: {"turns", "models": {model: {effort: bucket}}}}, where a bucket
+# holds the four COUNTERS, its "turns" and, where known, the WRITES;
+# malformed: lines that did not parse;
 # skipped: files that could not be read at all; held: sessions a source
 # chose not to archive this run, so that the archive keeps what it has.
 ScanResult = namedtuple("ScanResult", "days malformed skipped held", defaults=(0, 0))
@@ -107,24 +114,81 @@ def inclusive(prompt=0, output=0, cached=0, cache_write=0):
     return additive(uncached, output, cached, cache_write)
 
 
-def record(days, date, model, counts, turns=1):
-    """Add one model response to a scan's per-day, per-model totals.
+def _new_day():
+    return {"turns": 0, "models": {}}
+
+
+def _bucket_of(day, model, effort):
+    """The bucket of one day's record for a model at an effort, made when it
+    is not there yet. A model or effort that is not a name has a bucket of its
+    own ("unknown", UNRECORDED) rather than none, so its tokens are kept."""
+    efforts = day["models"].setdefault(text(model) or "unknown", {})
+    return efforts.setdefault(text(effort) or UNRECORDED, {"turns": 0, **empty_counts()})
+
+
+def _add_counts(bucket, counts, turns):
+    """Add counters and their turns to a bucket. A cache-write lifetime is
+    added only where `counts` carries it, so a bucket that never had one does
+    not claim zero."""
+    bucket["turns"] += turns
+    for k in COUNTERS:
+        bucket[k] += counts[k]
+    for k in WRITES:
+        if k in counts:
+            bucket[k] = bucket.get(k, 0) + counts[k]
+
+
+def record(days, date, model, counts, turns=1, effort=None):
+    """Add one model response to a scan's per-day totals, under its model and
+    the effort it ran at (UNRECORDED when the log does not say).
 
     A source whose log records each response counts one turn, which is the
     default. Copilot CLI reports a session's counts in one cumulative
     snapshot instead, and says how many calls they cover, so it passes that
     many; a snapshot recording ten responses is ten turns, not one.
     """
-    day = days.setdefault(date, {"turns": 0, "models": {}})
+    day = days.setdefault(date, _new_day())
     day["turns"] += turns
-    totals = day["models"].setdefault(text(model) or "unknown", empty_counts())
-    for k in COUNTERS:
-        totals[k] += counts[k]
+    _add_counts(_bucket_of(day, model, effort), counts, turns)
+
+
+def add_days(days, more):
+    """Add one scan's days into another, bucket by bucket, so that sessions
+    read apart (Copilot's two stores, Qwen's two layouts) combine into one."""
+    for date, day in more.items():
+        target = days.setdefault(date, _new_day())
+        target["turns"] += day["turns"]
+        for model, effort, bucket in buckets(day):
+            _add_counts(_bucket_of(target, model, effort), bucket, bucket.get("turns", 0))
+
+
+def buckets(entry):
+    """Every (model, effort, bucket) of one source's record for one day."""
+    for model, efforts in entry["models"].items():
+        for effort, bucket in efforts.items():
+            yield model, effort, bucket
+
+
+def bucket_total(bucket):
+    """The four counters of a bucket, by name: its turns and its cache-write
+    lifetimes are not tokens of their own."""
+    return sum(bucket[k] for k in COUNTERS)
+
+
+def model_counts(entry):
+    """One record's four counters per model, summed over its efforts."""
+    counts = {}
+    for model, efforts in entry["models"].items():
+        totals = counts[model] = empty_counts()
+        for bucket in efforts.values():
+            for k in COUNTERS:
+                totals[k] += bucket[k]
+    return counts
 
 
 def source_total(entry):
     """Every token in one source's record for one day."""
-    return sum(v for counts in entry["models"].values() for v in counts.values())
+    return sum(bucket_total(bucket) for _, _, bucket in buckets(entry))
 
 
 def day_total(day):

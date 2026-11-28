@@ -95,7 +95,7 @@ class TestTheStoreDescriptor(unittest.TestCase):
                 os.makedirs(d, exist_ok=True)
                 with open(os.path.join(d, f"{doc['id']}.json"), "w", encoding="utf-8") as f:
                     json.dump(doc, f)
-            models = next(iter(kilo.scan(repo, [home]).days.values()))["models"]
+            models = tokens.model_counts(next(iter(kilo.scan(repo, [home]).days.values())))
             # The usage itself, not merely a day: a scan that returned
             # something would prove nothing, since one unreadable file is
             # enough for that.
@@ -125,7 +125,7 @@ class TestTheStoreDescriptor(unittest.TestCase):
                     json.dump(doc, f)
             # kilo_db() mints the same two ids from the same (AT, tail).
             self.assertEqual(kilo_db(os.path.join(home, "kilo.db"), repo), sid)
-            models = next(iter(kilo.scan(repo, [home]).days.values()))["models"]
+            models = tokens.model_counts(next(iter(kilo.scan(repo, [home]).days.values())))
             self.assertEqual(models["openai/gpt-5.3-codex"],
                              {"input": 1_000, "output": 100, "cache_read": 0, "cache_write": 0})
 
@@ -225,7 +225,7 @@ class TestTheEra(unittest.TestCase):
     def day(self, version, usage):
         kilo_db(os.path.join(self.home, "kilo.db"), self.repo, version=version, usage=usage)
         days, _ = scanned(self.repo, [self.home])
-        return next(iter(days.values()))["models"]
+        return tokens.model_counts(next(iter(days.values())))
 
     def test_a_7x_release_before_v7_2_6_is_read_before_era_e(self):
         # 7.x compares above v1.3.16 as a number, but v7.0.26 to v7.2.5
@@ -267,7 +267,7 @@ class TestTheEra(unittest.TestCase):
                                           "path": {"cwd": self.repo, "root": self.repo}}}],
         })
         days, _ = scanned(self.repo, [self.home])
-        self.assertEqual(next(iter(days.values()))["models"]["openai/gpt-5.3-codex"]["output"], 140)
+        self.assertEqual(tokens.model_counts(next(iter(days.values())))["openai/gpt-5.3-codex"]["output"], 140)
 
     def test_a_source_build_records_the_word_local(self):
         # installation/version.ts: InstallationVersion is "local" when
@@ -310,7 +310,7 @@ class TestTheEra(unittest.TestCase):
         one_session_db(os.path.join(self.home, "opencode.db"), PROJECT_ID, self.repo,
                        version="1.0.30", usage=usage)
         result = oc.scan(self.repo, [self.home])
-        models = next(iter(result.days.values()))["models"]
+        models = tokens.model_counts(next(iter(result.days.values())))
         self.assertEqual(models["openai/gpt-5.3-codex"]["input"], 600)
 
 
@@ -366,7 +366,7 @@ class TestTheDatabases(unittest.TestCase):
         build("opencode-beta.db", 1)        # frozen at the rename
         build("kilo-beta.db", 999)          # written since
         days, _ = scanned(self.repo, [self.home])
-        self.assertEqual(next(iter(days.values()))["models"]["p/m"]["output"], 999)
+        self.assertEqual(tokens.model_counts(next(iter(days.values())))["p/m"]["output"], 999)
 
     def test_both_names_together_count_each_session_once(self):
         # getChannelPath() prefers the new name and leaves the old one in
@@ -523,8 +523,8 @@ class TestTheSessionRollUp(unittest.TestCase):
 # The model is the one its step-finish parts name, not the `kilo-auto/free`
 # alias its messages carry.
 RECORDED = {"2026-08-10": {"turns": 4, "models": {
-    "kilo/stepfun/step-3.7-flash": {"input": 20_158, "output": 506,
-                                    "cache_read": 27_008, "cache_write": 0}}}}
+    "kilo/stepfun/step-3.7-flash": {"unrecorded": {"turns": 4, "input": 20_158, "output": 506,
+                                                   "cache_read": 27_008, "cache_write": 0}}}}}
 
 
 class TestTheRecording(unittest.TestCase):
@@ -557,7 +557,7 @@ class TestTheRecording(unittest.TestCase):
         # Every message names the alias `kilo-auto/free`, which is not a
         # model and has no price; each step-finish part names what actually
         # served the call.
-        models = self.scan().days["2026-08-10"]["models"]
+        models = tokens.model_counts(self.scan().days["2026-08-10"])
         self.assertEqual(list(models), ["kilo/stepfun/step-3.7-flash"])
         self.assertNotIn("kilo/kilo-auto/free", models)
 

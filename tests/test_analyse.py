@@ -372,7 +372,8 @@ class TestInputs(unittest.TestCase):
             archive = os.path.join(d, "t.json")
             with open(archive, "w") as f:
                 json.dump({"version": 2, "days": {"2025-02-03": {"claude-code": {"turns": 1, "models": {
-                    "claude-opus-4-6": {"input": 0, "output": 70, "cache_read": 0, "cache_write": 0}}}}}}, f)
+                    "claude-opus-4-6": {"unrecorded": {
+                        "turns": 1, "input": 0, "output": 70, "cache_read": 0, "cache_write": 0}}}}}}}, f)
             rec = Recorder()
             data = an.analyse(d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), archive, report=rec)
             tokens = {c["agent"]: c["tokens"] for c in data["commits"] if c["agent"]}
@@ -512,8 +513,8 @@ class TestTokenSummary(unittest.TestCase):
         ]
 
     def archive(self):
-        return {"2026-08-06": {"claude-code": {"turns": 3, "models": {"claude-opus-5": {
-            "input": 0, "output": 500, "cache_read": 4500, "cache_write": 0}}}}}
+        return {"2026-08-06": {"claude-code": {"turns": 3, "models": {"claude-opus-5": {"unrecorded": {
+            "turns": 3, "input": 0, "output": 500, "cache_read": 4500, "cache_write": 0}}}}}}
 
     def test_ratio_is_measured_tokens_over_covered_ai_churn(self):
         t = an.token_summary(self.archive(), self.results())
@@ -585,9 +586,9 @@ class TestEnergyEstimate(unittest.TestCase):
     """
 
     def archive(self, output, cache_read, cache_write, input_=0):
-        return {"2026-08-06": {"claude-code": {"turns": 1, "models": {"claude-opus-5": {
-            "input": input_, "output": output,
-            "cache_read": cache_read, "cache_write": cache_write}}}}}
+        return {"2026-08-06": {"claude-code": {"turns": 1, "models": {"claude-opus-5": {"unrecorded": {
+            "turns": 1, "input": input_, "output": output,
+            "cache_read": cache_read, "cache_write": cache_write}}}}}}
 
     def results(self):
         # 100 AI lines on the archived day, so ratio == measured_total / 100.
@@ -678,7 +679,7 @@ class TestCostEstimate(unittest.TestCase):
     def archive(model, **counters):
         c = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         c.update(counters)
-        return {"2026-08-06": {"turns": 1, "models": {model: c}}}
+        return {"2026-08-06": {"turns": 1, "models": {model: {"unrecorded": {"turns": 1, **c}}}}}
 
     def test_each_counter_at_its_own_rate(self):
         # Opus 5: $5 input, $10 one-hour cache write, $0.50 cache read, $25 output per MTok.
@@ -871,7 +872,8 @@ class TestPerSource(unittest.TestCase):
 
     @staticmethod
     def entry(output, model="claude-opus-5"):
-        return {"turns": 1, "models": {model: {"input": 0, "output": output, "cache_read": 0, "cache_write": 0}}}
+        return {"turns": 1, "models": {model: {"unrecorded": {
+            "turns": 1, "input": 0, "output": output, "cache_read": 0, "cache_write": 0}}}}
 
     @staticmethod
     def row(index, date, agent, lines):
@@ -960,8 +962,8 @@ class TestPerSource(unittest.TestCase):
 
     def test_a_source_is_summarised_on_its_own(self):
         archive, results = self.probe()
-        archive["2026-09-01"]["claude-code"]["models"]["claude-fable-5-1"] = {
-            "input": 0, "output": 10, "cache_read": 0, "cache_write": 0}
+        archive["2026-09-01"]["claude-code"]["models"]["claude-fable-5-1"] = {"unrecorded": {
+            "turns": 1, "input": 0, "output": 10, "cache_read": 0, "cache_write": 0}}
         t = an.token_summary(archive, results)
         self.assertEqual(t["sources"], [{
             "key": "claude-code", "label": "Claude Code", "measured_total": 1010, "measured_days": 1,

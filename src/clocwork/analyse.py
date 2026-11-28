@@ -432,7 +432,7 @@ def cost_estimate(archive_days):
     left out of the figure rather than priced at a guess."""
     usd, unpriced = 0.0, 0
     for date, day in archive_days.items():
-        for model, counters in day["models"].items():
+        for model, counters in tu.model_counts(day).items():
             price = price_for(model, date)
             if price is None:
                 unpriced += sum(counters.values())
@@ -476,7 +476,7 @@ def source_summary(key, entries, churn):
 
     by_model = {}
     for e in entries.values():
-        for model, counts in e["models"].items():
+        for model, counts in tu.model_counts(e).items():
             by_model[model] = by_model.get(model, 0) + sum(counts.values())
 
     return {
@@ -545,14 +545,14 @@ def token_summary(archive_days, results):
     rated = [s for s in sources if s["ratio"]]
     covered_ai = sum(covered[s["key"]] for s in rated)
     rated_output = sum(m["output"] for s in rated for d in entries[s["key"]].values()
-                       for m in d["models"].values())
+                       for m in tu.model_counts(d).values())
 
     counters = {name: 0 for name in WH_PER_1K}
     energy_kwh = co2_kg = cost_usd = lifetime_cost = 0.0
     unpriced = 0
     for s in sources:
         e = entries[s["key"]]
-        own = {name: sum(m[name] for d in e.values() for m in d["models"].values()) for name in WH_PER_1K}
+        own = {name: sum(m[name] for d in e.values() for m in tu.model_counts(d).values()) for name in WH_PER_1K}
         for name, tokens in own.items():
             counters[name] += tokens
         ceiling = s["measured_total"] + s["estimated_total"]

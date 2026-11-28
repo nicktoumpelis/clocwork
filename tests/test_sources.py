@@ -5,6 +5,7 @@ import unittest
 
 from clocwork import agents, paths
 from clocwork import sources as src
+from clocwork import tokens as tu
 from clocwork.sources import claude_code as cc
 from clocwork.sources import codex, copilot, gemini, kilo
 
@@ -167,7 +168,7 @@ class TestClaudeCodeScan(unittest.TestCase):
             self.assertEqual(sorted(days), ["2026-08-06", "2026-08-07"])
             self.assertEqual(days["2026-08-06"]["turns"], 2)
             self.assertEqual(sorted(days["2026-08-06"]["models"]), ["claude-fable-5-1", "claude-opus-5"])
-            self.assertEqual(days["2026-08-06"]["models"]["claude-opus-5"],
+            self.assertEqual(tu.model_counts(days["2026-08-06"])["claude-opus-5"],
                              {"input": 1, "output": 10, "cache_read": 1000, "cache_write": 100})
 
     def test_replayed_message_ids_are_counted_once(self):
@@ -178,7 +179,7 @@ class TestClaudeCodeScan(unittest.TestCase):
             })
             days = cc.scan_directory(d).days
             self.assertEqual(days["2026-08-06"]["turns"], 3)
-            self.assertEqual(days["2026-08-06"]["models"]["claude-opus-5"]["output"], 30)
+            self.assertEqual(tu.model_counts(days["2026-08-06"])["claude-opus-5"]["output"], 30)
 
     def test_non_assistant_and_usageless_records_are_ignored(self):
         with tempfile.TemporaryDirectory() as d:
@@ -215,7 +216,7 @@ class TestClaudeCodeScan(unittest.TestCase):
         rec["message"]["usage"].update(input_tokens="1", cache_creation_input_tokens=100.5)
         with tempfile.TemporaryDirectory() as d:
             write_transcripts(d, {"a.jsonl": [json.dumps(rec)]})
-            self.assertEqual(cc.scan_directory(d).days["2026-08-06"]["models"]["claude-opus-5"],
+            self.assertEqual(tu.model_counts(cc.scan_directory(d).days["2026-08-06"])["claude-opus-5"],
                              {"input": 0, "output": 10, "cache_read": 1000, "cache_write": 0})
 
     def test_records_of_the_wrong_shape_are_skipped_not_fatal(self):
@@ -242,7 +243,7 @@ class TestClaudeCodeScan(unittest.TestCase):
             result = cc.scan_directory(d)
         self.assertEqual(result.malformed, 0)
         day = result.days["2026-08-06"]
-        self.assertEqual((day["turns"], {m: c["output"] for m, c in day["models"].items()}),
+        self.assertEqual((day["turns"], {m: c["output"] for m, c in tu.model_counts(day).items()}),
                          (3, {"claude-opus-5": 20, "unknown": 10}))
 
     def test_non_jsonl_files_are_ignored(self):
@@ -272,7 +273,7 @@ class TestClaudeCodeScan(unittest.TestCase):
             days = cc.scan_directory(d).days
         self.assertEqual(sorted(days), ["2026-08-06", "2026-08-07", "2026-08-08", "2026-08-09"])
         self.assertEqual(days["2026-08-06"]["turns"], 3)
-        self.assertEqual(days["2026-08-06"]["models"]["claude-sonnet-5"]["output"], 7)
+        self.assertEqual(tu.model_counts(days["2026-08-06"])["claude-sonnet-5"]["output"], 7)
 
     def test_a_turn_in_a_parent_and_a_sub_agent_transcript_counts_once(self):
         with tempfile.TemporaryDirectory() as d:
@@ -281,7 +282,7 @@ class TestClaudeCodeScan(unittest.TestCase):
                 "agent-a1.jsonl": [turn("m1", "2026-08-06"), turn("m2", "2026-08-06")],
             })
             day = cc.scan_directory(d).days["2026-08-06"]
-        self.assertEqual((day["turns"], day["models"]["claude-opus-5"]["output"]), (2, 20))
+        self.assertEqual((day["turns"], tu.model_counts(day)["claude-opus-5"]["output"]), (2, 20))
 
     def test_below_the_top_only_sub_agent_transcripts_are_read(self):
         # A session also keeps tool-results/ and workflows/ (scripts), and a

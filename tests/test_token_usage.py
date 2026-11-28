@@ -12,9 +12,13 @@ from tests.test_sources import turn, write_transcripts
 from tests.ui_recorder import Recorder
 
 
+C = {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4}
+
+
 def entry(output, model="claude-opus-5"):
     """One source's record for one day."""
-    return {"turns": 1, "models": {model: {"input": 0, "output": output, "cache_read": 0, "cache_write": 0}}}
+    return {"turns": 1, "models": {model: {"unrecorded": {
+        "turns": 1, "input": 0, "output": output, "cache_read": 0, "cache_write": 0}}}}
 
 
 def claude_only(projects):
@@ -75,8 +79,8 @@ class TestArchiveRoundTrip(unittest.TestCase):
     def test_save_then_load_preserves_days(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "token_usage.json")
-            days = {"2026-08-06": {"claude-code": {"turns": 2, "models": {"claude-opus-5": {
-                "input": 1, "output": 2, "cache_read": 3, "cache_write": 4}}}}}
+            days = {"2026-08-06": {"claude-code": {"turns": 2, "models": {"claude-opus-5": {"high": {
+                "turns": 2, "input": 1, "output": 2, "cache_read": 3, "cache_write": 4}}}}}}
             tu.save(path, days)
             self.assertEqual(tu.load(path), days)
             with open(path) as f:
@@ -128,8 +132,8 @@ class TestArchiveRoundTrip(unittest.TestCase):
     def test_the_phase_result_names_each_source_and_the_archive_line_keeps_its_wording(self):
         found = types.SimpleNamespace(KEY="z", LABEL="Zed", default_homes=lambda env: [],
                                       scan=lambda repo, homes: tu.ScanResult(
-                                          {"2026-01-01": {"turns": 1, "models": {"m": {
-                                              "input": 7, "output": 3, "cache_read": 0, "cache_write": 0}}}}, 0))
+                                          {"2026-01-01": {"turns": 1, "models": {"m": {"unrecorded": {
+                                              "turns": 1, "input": 7, "output": 3, "cache_read": 0, "cache_write": 0}}}}}, 0))
         rec = Recorder()
         with tempfile.TemporaryDirectory() as d:
             tu.archive("/repo", os.path.join(d, "t.json"), [found], report=rec)
@@ -240,7 +244,7 @@ class TestArchiveRoundTrip(unittest.TestCase):
             original = {"2026-08-06": {"claude-code": entry(2)}}
             tu.save(path, original)
             # Attempt to save with an unserialisable value (will fail during json.dump)
-            bad_data = {"2026-08-06": {"claude-code": {"turns": 1, "models": {"m": {"input": object()}}}}}
+            bad_data = {"2026-08-06": {"claude-code": {"turns": 1, "models": {"m": {"high": {"input": object()}}}}}}
             with self.assertRaises(TypeError):
                 tu.save(path, bad_data)
             # Verify the original file is still intact
@@ -309,7 +313,7 @@ class TestCounters(unittest.TestCase):
         days = {}
         for model in (["gpt-5.5"], {"name": "gpt-5.5"}, 5, ""):
             tu.record(days, "2026-08-06", model, tu.additive(output=1))
-        self.assertEqual(days["2026-08-06"]["models"], {"unknown": tu.additive(output=4)})
+        self.assertEqual(tu.model_counts(days["2026-08-06"]), {"unknown": tu.additive(output=4)})
 
     def test_record_adds_a_turn_and_its_counters(self):
         days = {}
@@ -317,9 +321,60 @@ class TestCounters(unittest.TestCase):
         tu.record(days, "2026-08-06", "m", tu.additive(1, 2, 3, 4))
         tu.record(days, "2026-08-06", None, tu.additive(output=9))
         self.assertEqual(days["2026-08-06"]["turns"], 3)
-        self.assertEqual(days["2026-08-06"]["models"]["m"],
-                         {"input": 2, "output": 4, "cache_read": 6, "cache_write": 8})
-        self.assertEqual(days["2026-08-06"]["models"]["unknown"]["output"], 9)
+        counts = tu.model_counts(days["2026-08-06"])
+        self.assertEqual(counts["m"], {"input": 2, "output": 4, "cache_read": 6, "cache_write": 8})
+        self.assertEqual(counts["unknown"]["output"], 9)
+
+    def test_record_files_a_turn_under_its_model_and_effort(self):
+        days = {}
+        tu.record(days, "2026-11-20", "claude-sonnet-5-5", C, effort="high")
+        tu.record(days, "2026-11-20", "claude-sonnet-5-5", C, effort="xhigh")
+        tu.record(days, "2026-11-20", "claude-sonnet-5-5", C, effort="high")
+        models = days["2026-11-20"]["models"]
+        self.assertEqual(models["claude-sonnet-5-5"]["high"],
+                         {"turns": 2, "input": 2, "output": 4, "cache_read": 6, "cache_write": 8})
+        self.assertEqual(models["claude-sonnet-5-5"]["xhigh"]["turns"], 1)
+        self.assertEqual(days["2026-11-20"]["turns"], 3)
+
+    def test_an_effort_that_is_not_a_word_is_unrecorded(self):
+        for effort in (None, "", 3, {"level": "high"}, ["high"]):
+            with self.subTest(effort=effort):
+                days = {}
+                tu.record(days, "2026-11-20", "m", C, effort=effort)
+                self.assertEqual(list(days["2026-11-20"]["models"]["m"]), ["unrecorded"])
+
+    def test_write_lifetimes_add_up_only_where_given(self):
+        days = {}
+        tu.record(days, "d", "m", dict(C, write_5m=1, write_1h=3), effort="high")
+        tu.record(days, "d", "m", C, effort="high")
+        b = days["d"]["models"]["m"]["high"]
+        self.assertEqual((b["cache_write"], b["write_5m"], b["write_1h"]), (8, 1, 3))
+        tu.record(days, "d", "m", C, effort="low")
+        self.assertNotIn("write_5m", days["d"]["models"]["m"]["low"])
+
+    def test_totals_read_the_four_counters_and_nothing_else(self):
+        days = {}
+        tu.record(days, "d", "m", dict(C, write_5m=4), effort="high")
+        self.assertEqual(tu.source_total(days["d"]), 10)
+        self.assertEqual(tu.model_counts(days["d"]), {"m": C})
+
+    def test_a_model_is_counted_across_its_efforts(self):
+        days = {}
+        tu.record(days, "d", "m", C, effort="high")
+        tu.record(days, "d", "m", C, effort="low")
+        tu.record(days, "d", "n", C)
+        self.assertEqual(tu.model_counts(days["d"]), {"m": {k: 2 * v for k, v in C.items()}, "n": C})
+        self.assertEqual(tu.source_total(days["d"]), 30)
+
+    def test_add_days_adds_buckets_turns_and_lifetimes(self):
+        a, b = {}, {}
+        tu.record(a, "d", "m", dict(C, write_5m=1), effort="high")
+        tu.record(b, "d", "m", dict(C, write_5m=2), effort="high")
+        tu.record(b, "e", "n", C, turns=5)
+        tu.add_days(a, b)
+        self.assertEqual(a["d"]["models"]["m"]["high"],
+                         {"turns": 2, "input": 2, "output": 4, "cache_read": 6, "cache_write": 8, "write_5m": 3})
+        self.assertEqual((a["d"]["turns"], a["e"]["turns"], a["e"]["models"]["n"]["unrecorded"]["turns"]), (2, 5, 5))
 
 
 if __name__ == "__main__":

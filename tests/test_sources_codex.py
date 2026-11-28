@@ -16,14 +16,17 @@ from tests import repo_fixture as fx
 # 0.153.4 response's own usage. Input is uncached input.
 RECORDED = {
     "2026-05-23": {"turns": 3, "models": {
-        "gpt-5.5": {"input": 50_241, "output": 10, "cache_read": 13_056, "cache_write": 0},
-        "gpt-5.3-codex": {"input": 8_597, "output": 19, "cache_read": 19_840, "cache_write": 0}}},
+        "gpt-5.5": {"unrecorded": {"turns": 2, "input": 50_241, "output": 10, "cache_read": 13_056, "cache_write": 0}},
+        "gpt-5.3-codex": {"unrecorded": {"turns": 1, "input": 8_597, "output": 19,
+                                         "cache_read": 19_840, "cache_write": 0}}}},
     "2026-05-29": {"turns": 3, "models": {
-        "gpt-5.5": {"input": 49_692, "output": 15, "cache_read": 38_016, "cache_write": 0}}},
+        "gpt-5.5": {"unrecorded": {"turns": 3, "input": 49_692, "output": 15, "cache_read": 38_016, "cache_write": 0}}}},
     "2026-08-26": {"turns": 35, "models": {
-        "gpt-5.6-terra": {"input": 102_285, "output": 5_175, "cache_read": 601_344, "cache_write": 0}}},
+        "gpt-5.6-terra": {"unrecorded": {"turns": 35, "input": 102_285, "output": 5_175,
+                                         "cache_read": 601_344, "cache_write": 0}}}},
     "2026-09-07": {"turns": 53, "models": {
-        "gpt-5.6-terra": {"input": 83_900, "output": 11_116, "cache_read": 883_456, "cache_write": 0}}},
+        "gpt-5.6-terra": {"unrecorded": {"turns": 53, "input": 83_900, "output": 11_116,
+                                         "cache_read": 883_456, "cache_write": 0}}}},
 }
 TS = "2026-09-01T10:00:00.000Z"
 try:
@@ -128,8 +131,8 @@ class TestRecordings(unittest.TestCase):
     def test_archived_sessions_are_read(self):
         agent_logs.install("codex", self.home, self.repo)
         shutil.rmtree(os.path.join(self.home, "sessions"))
-        self.assertEqual(self.scan().days, {"2026-05-23": {"turns": 1, "models": {
-            "gpt-5.5": {"input": 23_728, "output": 5, "cache_read": 6_528, "cache_write": 0}}}})
+        self.assertEqual(self.scan().days, {"2026-05-23": {"turns": 1, "models": {"gpt-5.5": {"unrecorded": {
+            "turns": 1, "input": 23_728, "output": 5, "cache_read": 6_528, "cache_write": 0}}}}})
 
     def test_a_session_naming_the_same_remote_matches_from_any_clone(self):
         # Installed for a path the clone is not at: only sessions that name
@@ -265,15 +268,15 @@ class TestRules(unittest.TestCase):
     def test_the_prompt_count_includes_cached_and_written_tokens(self):
         self.write("rollout-a.jsonl", [meta("a", self.repo), turn("t1", "gpt-5.6-sol"),
                                        record("r1", "t1", usage(100, 30, 5, cache_write=20))])
-        self.assertEqual(self.day()["models"]["gpt-5.6-sol"],
+        self.assertEqual(tu.model_counts(self.day())["gpt-5.6-sol"],
                          {"input": 50, "output": 5, "cache_read": 30, "cache_write": 20})
 
     def test_a_response_written_in_both_formats_counts_once(self):
         # CLI 0.153.4 writes each response's record, then its token_count.
         u = usage(100, 40, 10)
         self.write("rollout-a.jsonl", [meta("a", self.repo), turn("t1", "gpt-5.6-sol"), record("r1", "t1", u), count(u, u)])
-        self.assertEqual(self.day(), {"turns": 1, "models": {
-            "gpt-5.6-sol": {"input": 60, "output": 10, "cache_read": 40, "cache_write": 0}}})
+        self.assertEqual(self.day(), {"turns": 1, "models": {"gpt-5.6-sol": {"unrecorded": {
+            "turns": 1, "input": 60, "output": 10, "cache_read": 40, "cache_write": 0}}}})
 
     def test_a_session_resumed_after_the_upgrade_keeps_its_earlier_usage(self):
         # Resuming appends to the same rollout: token_count events written by
@@ -356,7 +359,7 @@ class TestRules(unittest.TestCase):
         self.write("rollout-a.jsonl", [meta("a", self.repo), record("r0", "t0", usage(10, 0, 1)),
                                        turn("t1", "gpt-5.3-codex"), turn("t2", "gpt-5.5"),
                                        record("r1", "t1", usage(10, 0, 1)), record("r2", "t9", usage(10, 0, 1))])
-        models = self.day()["models"]
+        models = tu.model_counts(self.day())
         self.assertEqual({m: c["input"] for m, c in models.items()}, {"unknown": 10, "gpt-5.3-codex": 10, "gpt-5.5": 10})
 
     def test_a_file_that_does_not_open_with_its_session_meta_is_malformed(self):
@@ -404,8 +407,8 @@ class TestRules(unittest.TestCase):
         result = self.scan()
         self.assertEqual((result.skipped, result.malformed), (0, 0))
         self.assertEqual(result.days, {"2026-09-01": {"turns": 10, "models": {
-            "gpt-5.5": {"input": 80, "output": 8, "cache_read": 0, "cache_write": 0},
-            "unknown": {"input": 20, "output": 2, "cache_read": 0, "cache_write": 0}}}})
+            "gpt-5.5": {"unrecorded": {"turns": 8, "input": 80, "output": 8, "cache_read": 0, "cache_write": 0}},
+            "unknown": {"unrecorded": {"turns": 2, "input": 20, "output": 2, "cache_read": 0, "cache_write": 0}}}}})
 
     def test_a_count_that_is_not_an_integer_reads_as_zero(self):
         self.write("rollout-a.jsonl", [meta("a", self.repo), turn("t1", "gpt-5.5"),
@@ -413,7 +416,7 @@ class TestRules(unittest.TestCase):
                                        record("r2", "t1", dict(usage(10, 0, 1), output_tokens=1.5))])
         result = self.scan()
         self.assertEqual(result.skipped, 0)
-        self.assertEqual(result.days["2026-09-01"]["models"]["gpt-5.5"],
+        self.assertEqual(tu.model_counts(result.days["2026-09-01"])["gpt-5.5"],
                          {"input": 10, "output": 1, "cache_read": 0, "cache_write": 0})
 
     def test_other_files_in_the_homes_are_ignored(self):

@@ -6,6 +6,7 @@ import time
 import unittest
 
 from clocwork import agents
+from clocwork import tokens as tu
 from clocwork.sources import qwen
 from tests import agent_logs
 
@@ -19,8 +20,8 @@ from tests import agent_logs
 #   mock-claude: 0.24.2 anthropic, twice 840/25/300 -- 840 being Qwen's sum of
 #                500 uncached, 300 read and 40 written.
 RECORDED = {"2026-09-21": {"turns": 6, "models": {
-    "mock-model": {"input": 2_816, "output": 96, "cache_read": 1_200, "cache_write": 0},
-    "mock-claude": {"input": 1_080, "output": 50, "cache_read": 600, "cache_write": 0}}}}
+    "mock-model": {"unrecorded": {"turns": 4, "input": 2_816, "output": 96, "cache_read": 1_200, "cache_write": 0}},
+    "mock-claude": {"unrecorded": {"turns": 2, "input": 1_080, "output": 50, "cache_read": 600, "cache_write": 0}}}}}
 MODERN = "5cc0ed4c-6bfa-43a3-9632-1d87397171b2.jsonl"
 
 
@@ -126,7 +127,7 @@ class TestRecordings(unittest.TestCase):
                 os.remove(os.path.join(chats, name))
         shutil.rmtree(os.path.join(self.home, "tmp"))
         day = self.scan().days["2026-09-21"]
-        self.assertEqual((day["turns"], day["models"]["mock-model"]), (2, counts(1_403, 43, cache_read=600)))
+        self.assertEqual((day["turns"], tu.model_counts(day)["mock-model"]), (2, counts(1_403, 43, cache_read=600)))
 
     def test_a_repository_elsewhere_is_not_matched(self):
         self.assertIsNone(self.scan(os.path.join(self.root, "elsewhere")))
@@ -156,18 +157,18 @@ class TestRules(unittest.TestCase):
 
     def test_the_cache_read_comes_out_of_the_input(self):
         self.write([api_response(self.repo, input=1_000, output=20, cached=300)])
-        self.assertEqual(self.day()["models"]["m"], counts(700, 20, cache_read=300))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(700, 20, cache_read=300))
 
     def test_reasoning_outside_a_total_is_added_to_the_output(self):
         # Gemini's convention, where the total counts the thoughts beside the
         # candidates. The record's own total decides, as in the Gemini reader.
         self.write([api_response(self.repo, auth="gemini", input=1_100, output=30, cached=300,
                                  thoughts=9, total=1_139)])
-        self.assertEqual(self.day()["models"]["m"]["output"], 39)
+        self.assertEqual(tu.model_counts(self.day())["m"]["output"], 39)
 
     def test_reasoning_inside_a_total_is_not_added_again(self):
         self.write([api_response(self.repo, input=1_001, output=21, cached=300, thoughts=7, total=1_022)])
-        self.assertEqual(self.day()["models"]["m"]["output"], 21)
+        self.assertEqual(tu.model_counts(self.day())["m"]["output"], 21)
 
     def test_a_record_s_total_decides_over_its_auth_type(self):
         # A total that disagrees with what the auth type would suggest is
@@ -176,7 +177,7 @@ class TestRules(unittest.TestCase):
             with self.subTest(auth=auth):
                 self.write([api_response(self.repo, auth=auth, input=1_001, output=21, cached=300,
                                          thoughts=9 if auth == "openai" else 7, total=total)])
-                self.assertEqual(self.day()["models"]["m"]["output"], output)
+                self.assertEqual(tu.model_counts(self.day())["m"]["output"], output)
 
     def test_an_openai_record_with_no_total_does_not_count_its_reasoning_twice(self):
         # Some OpenAI-compatible servers send no total. The total is what
@@ -186,23 +187,23 @@ class TestRules(unittest.TestCase):
             with self.subTest(auth=auth):
                 self.write([api_response(self.repo, auth=auth, input=1_001, output=21, cached=300,
                                          thoughts=7, total=0)])
-                self.assertEqual(self.day()["models"]["m"]["output"], 21)
+                self.assertEqual(tu.model_counts(self.day())["m"]["output"], 21)
 
     def test_a_gemini_record_with_no_total_adds_its_thoughts(self):
         self.write([api_response(self.repo, auth="gemini", input=1_100, output=30, cached=300,
                                  thoughts=9, total=0)])
-        self.assertEqual(self.day()["models"]["m"]["output"], 39)
+        self.assertEqual(tu.model_counts(self.day())["m"]["output"], 39)
 
     def test_each_call_is_a_turn_on_its_own_day(self):
         self.write([api_response(self.repo, uuid="a", ts="2026-08-05T23:59:00.000Z", input=100, output=1),
                     api_response(self.repo, uuid="b", ts="2026-08-06T00:01:00.000Z", input=200, output=2)])
         days = self.scan().days
-        self.assertEqual({d: (v["turns"], v["models"]["m"]) for d, v in days.items()},
+        self.assertEqual({d: (v["turns"], tu.model_counts(v)["m"]) for d, v in days.items()},
                          {"2026-08-05": (1, counts(100, 1)), "2026-08-06": (1, counts(200, 2))})
 
     def test_a_call_in_a_directory_below_the_repository_counts(self):
         self.write([api_response(os.path.join(self.repo, "src"), input=100, output=1)])
-        self.assertEqual(self.day()["models"]["m"], counts(100, 1))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 1))
 
     def test_a_sibling_whose_name_starts_the_same_is_not_the_repository(self):
         self.write([api_response(self.repo + "-other", input=100, output=1)])
@@ -219,7 +220,7 @@ class TestRules(unittest.TestCase):
                     {"uuid": "m1", "type": "assistant", "cwd": self.repo, "timestamp": "2026-08-05T10:00:00.000Z",
                      "model": "m", "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 1,
                                                      "totalTokenCount": 101}}])
-        self.assertEqual((self.day()["turns"], self.day()["models"]["m"]), (1, counts(100, 1)))
+        self.assertEqual((self.day()["turns"], tu.model_counts(self.day())["m"]), (1, counts(100, 1)))
 
     def test_a_failed_call_is_not_counted(self):
         error = api_response(self.repo, input=100, output=1)
@@ -238,7 +239,7 @@ class TestRules(unittest.TestCase):
     def test_a_line_that_is_not_json_is_counted(self):
         self.write(['{"subtype": "ui_telemetry", "qwen-code.api_response"', api_response(self.repo, input=100)])
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.malformed), (counts(100), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.malformed), (counts(100), 1))
 
     def test_a_call_with_no_day_is_counted(self):
         record = api_response(self.repo, input=100)
@@ -289,7 +290,7 @@ class TestRules(unittest.TestCase):
 
     def test_an_archived_session_is_read(self):
         self.write([api_response(self.repo, input=100)], name=os.path.join("archive", "s1.jsonl"))
-        self.assertEqual(self.day()["models"]["m"], counts(100))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100))
 
     def test_a_project_directory_that_cannot_be_entered_is_skipped(self):
         self.write([api_response(self.repo, input=100)])
@@ -335,7 +336,7 @@ class TestSettings(unittest.TestCase):
         return qwen.scan(self.repo, [self.home] if homes is None else homes, self.env)
 
     def inputs(self, result):
-        return result.days["2026-08-05"]["models"]["m"]["input"] if result else None
+        return tu.model_counts(result.days["2026-08-05"])["m"]["input"] if result else None
 
     def test_the_user_settings_move_the_sessions(self):
         elsewhere = os.path.join(self.root, "runtime")
