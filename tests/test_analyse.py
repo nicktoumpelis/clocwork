@@ -675,11 +675,23 @@ class TestTokensByCommit(unittest.TestCase):
 class TestCostEstimate(unittest.TestCase):
     """Measured counters priced per model at API list prices."""
 
+    PRICED = ("input", "cache_write", "cache_read", "output")
+
     @staticmethod
-    def archive(model, **counters):
-        c = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-        c.update(counters)
-        return {"2026-08-06": {"turns": 1, "models": {model: {"unrecorded": {"turns": 1, **c}}}}}
+    def archive(model, effort="unrecorded", date="2026-08-06", **counters):
+        """One source's archive of one day with one bucket; `counters` may carry
+        the cache-write lifetimes (write_5m, write_1h) beside the four."""
+        bucket = {"turns": 1, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+        bucket.update(counters)
+        return {date: {"turns": 1, "models": {model: {effort: bucket}}}}
+
+    def assertPricedBy(self, price, row):
+        """`price` is the stored row's four prices, whatever it carries beside
+        them; a row of None is no price at all."""
+        if row is None:
+            self.assertIsNone(price)
+        else:
+            self.assertEqual({k: price[k] for k in self.PRICED}, an.PRICE_USD_PER_MTOK[row])
 
     def test_each_counter_at_its_own_rate(self):
         # Opus 5: $5 input, $10 one-hour cache write, $0.50 cache read, $25 output per MTok.
@@ -764,25 +776,147 @@ class TestCostEstimate(unittest.TestCase):
                 self.assertEqual(tuple(price[k] for k in ("input", "cache_write", "cache_read", "output")), row)
 
     def test_the_claude_5_generation_is_priced_at_its_list_prices(self):
-        # platform.claude.com/docs/en/about-claude/pricing, read 2026-09-29.
+        # platform.claude.com/docs/en/about-claude/pricing, read 2026-11-28.
         # Input, one-hour cache write, cache hit, output. Cache hits are 0.1x
-        # input except on Fable 5.1 and Mythos 5.1 (0.025x) and Opus 5.5
-        # (0.05x), so no single rule derives every row from its input price.
+        # input except on Fable and Mythos 5.1 and 5.2 (0.025x) and on Opus 5.5
+        # and Sonnet 5.5 (0.05x), so no single rule derives every row from
+        # its input price.
         fable_5_1, fable_5 = (10, 20, 0.25, 50), (10, 20, 1, 50)
         for model, row in (("claude-fable-5-1", fable_5_1), ("claude-mythos-5-1", fable_5_1),
                            ("claude-fable-5", fable_5), ("claude-mythos-5", fable_5),
                            ("claude-opus-5-5", (4, 8, 0.2, 20)), ("claude-opus-5", (5, 10, 0.5, 25)),
-                           ("claude-sonnet-5-5", (2, 4, 0.2, 10)), ("claude-sonnet-5", (2, 4, 0.2, 10)),
+                           ("claude-sonnet-5-5", (2, 4, 0.1, 10)), ("claude-sonnet-5", (2, 4, 0.2, 10)),
                            ("claude-opus-5-5[1m]", (4, 8, 0.2, 20))):
             with self.subTest(model=model):
                 price = an.price_for(model)
                 self.assertIsNotNone(price)
                 self.assertEqual(tuple(price[k] for k in ("input", "cache_write", "cache_read", "output")), row)
 
+    def test_the_claude_5_point_releases_have_rows_of_their_own(self):
+        # The same page: Fable 5.2 and Mythos 5.2 cost less than 5.1, and Haiku 5.5
+        # (at its tier for prompts up to 100,000 tokens) has a row at all.
+        for model, row in (("claude-fable-5-2", (8, 16, 0.2, 40)), ("claude-mythos-5-2", (8, 16, 0.2, 40)),
+                           ("claude-sonnet-5-5", (2, 4, 0.1, 10)), ("claude-haiku-5-5", (0.1, 0.2, 0.01, 0.5)),
+                           ("claude-fable-5-1", (10, 20, 0.25, 50)), ("claude-fable-5", (10, 20, 1, 50))):
+            with self.subTest(model=model):
+                price = an.price_for(model, "2026-11-28")
+                self.assertIsNotNone(price)
+                self.assertEqual(tuple(price[k] for k in self.PRICED), row)
+
+    def test_a_five_minute_write_costs_less_on_claude_and_the_same_elsewhere(self):
+        self.assertEqual(an.price_for("claude-opus-5")["cache_write_5m"], 6.25)
+        for model in ("gpt-5.6-sol", "gpt-5.5", "gemini-2.5-pro"):
+            with self.subTest(model=model):
+                self.assertEqual(an.price_for(model)["cache_write_5m"], an.price_for(model)["cache_write"])
+
+    def test_every_claude_row_has_the_pages_five_minute_write_price(self):
+        # The page's 5-minute column (1.25x input on every row), by model id.
+        for model, five_minute in (("claude-fable-5-2", 10), ("claude-mythos-5-2", 10),
+                                   ("claude-fable-5-1", 12.5), ("claude-fable-5", 12.5),
+                                   ("claude-opus-5-5", 5), ("claude-opus-5", 6.25), ("claude-opus-4-8", 6.25),
+                                   ("claude-opus-4-1", 18.75), ("claude-opus-4", 18.75),
+                                   ("claude-sonnet-5-5", 2.5), ("claude-sonnet-5", 2.5), ("claude-sonnet-4-6", 3.75),
+                                   ("claude-haiku-5-5", 0.125), ("claude-haiku-4-5", 1.25),
+                                   # however the provider spells the id
+                                   ("us.anthropic.claude-opus-4-1-20250805-v1:0", 18.75),
+                                   ("anthropic/claude-sonnet-4.5", 3.75), ("claude-opus-5[1m]", 6.25)):
+            with self.subTest(model=model):
+                self.assertAlmostEqual(an.price_for(model)["cache_write_5m"], five_minute)
+
+    def test_a_five_minute_write_follows_the_row_in_force_on_the_date(self):
+        # gemini-3.7-flash's prices rise on 2027-01-01, and Gemini has no 5-minute write.
+        self.assertEqual(an.price_for("gemini-3.7-flash", "2026-12-31")["cache_write_5m"], 0.75)
+        self.assertEqual(an.price_for("gemini-3.7-flash", "2027-01-01")["cache_write_5m"], 1.5)
+
+    def test_price_for_leaves_the_stored_rows_alone(self):
+        # A row that price_for added a key to, or handed out as it is, would show here.
+        stored = list(an.PRICE_USD_PER_MTOK.items()) + [
+            (key, row) for key, later in an.PRICE_CHANGES.items() for _, row in later]
+        for key, row in stored:
+            with self.subTest(row=key):
+                self.assertIsNot(an.price_for(key, "2099-01-01"), row)
+                self.assertIsNot(an.price_for(key), row)
+        for key, row in stored:
+            with self.subTest(row=key):
+                self.assertEqual(set(row), set(self.PRICED))
+
+    def test_family_is_the_id_before_its_version(self):
+        self.assertEqual({an.family(m) for m in ("claude-opus-5-5", "claude-opus-4-8",
+                                                 "us.anthropic.claude-opus-4-1-20250805-v1:0")}, {"claude-opus"})
+        self.assertEqual(an.family("anthropic/claude-haiku-4.5"), "claude-haiku")
+        self.assertEqual(an.family("gpt-5.6-sol"), "gpt")
+        self.assertEqual(an.family("gemini-2.5-pro"), "gemini")
+        self.assertEqual(an.family("mystery"), "mystery")
+
+    def test_recorded_lifetimes_are_priced_each_at_their_own_rate(self):
+        # Opus 5: $5 input, so $6.25 for a 5-minute write and $10 for a 1-hour one.
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 0.4 * 6.25 + 0.6 * 10)
+
+    def test_writes_with_no_recorded_lifetime_follow_the_models_recorded_share(self):
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        a |= self.archive("claude-opus-5", date="2026-08-07", cache_write=1_000_000)
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 2 * 8.5)
+
+    def test_a_model_with_none_recorded_follows_its_family_then_the_source(self):
+        # Day 1: claude-opus-5 has 400,000 5-minute and 600,000 1-hour writes recorded, and
+        # claude-sonnet-5 1,000,000 recorded as 5-minute. Day 2 adds one bucket of 1,000,000
+        # writes with no lifetime, which records nothing and so leaves every share as it was.
+        day_one = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        day_one["2026-08-06"]["models"] |= self.archive(
+            "claude-sonnet-5", cache_write=1_000_000, write_5m=1_000_000)["2026-08-06"]["models"]
+        base = an.cost_estimate(day_one)["measured_usd"]
+        self.assertAlmostEqual(base, (0.4 * 6.25 + 0.6 * 10) + 2.5)             # sonnet's 1M at $2.50
+
+        # claude-opus-4-8 has no writes recorded, its family (claude-opus) 400,000 of 1,000,000: $5
+        # input, so 0.4 * $6.25 + 0.6 * $10. The source's own share would give 0.7 * 6.25 + 0.3 * 10.
+        opus = an.cost_estimate(day_one | self.archive("claude-opus-4-8", date="2026-08-07", cache_write=1_000_000))
+        self.assertAlmostEqual(opus["measured_usd"] - base, 0.4 * 6.25 + 0.6 * 10)
+
+        # claude-haiku-4-5 has no family recorded either, so it takes the source's: 1,400,000 of
+        # 2,000,000, 0.7. $1 input, so 0.7 * $1.25 + 0.3 * $2.
+        haiku = an.cost_estimate(day_one | self.archive("claude-haiku-4-5", date="2026-08-07", cache_write=1_000_000))
+        self.assertAlmostEqual(haiku["measured_usd"] - base, 0.7 * 1.25 + 0.3 * 2)
+
+    def test_a_models_own_share_wins_over_its_familys_however_the_id_is_spelled(self):
+        # claude-opus-5 recorded 0.4 5-minute; claude-opus-4-8 recorded all 1-hour, so the family's is 0.2.
+        day_one = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        day_one["2026-08-06"]["models"] |= self.archive(
+            "claude-opus-4-8", cache_write=1_000_000, write_1h=1_000_000)["2026-08-06"]["models"]
+        base = an.cost_estimate(day_one)["measured_usd"]
+        self.assertAlmostEqual(base, (0.4 * 6.25 + 0.6 * 10) + 10)
+        for model in ("claude-opus-5", "anthropic/claude-opus-5", "claude-opus-5[1m]"):
+            with self.subTest(model=model):
+                cost = an.cost_estimate(day_one | self.archive(model, date="2026-08-07", cache_write=1_000_000))
+                self.assertAlmostEqual(cost["measured_usd"] - base, 0.4 * 6.25 + 0.6 * 10)       # not 0.2 * 6.25 + 0.8 * 10
+
+    def test_a_bucket_half_recorded_fills_only_its_other_half(self):
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=500_000)
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 6.25)        # share 1.0: the other half is 5-minute too
+
+    def test_with_no_lifetime_recorded_anywhere_writes_cost_the_one_hour_rate(self):
+        self.assertAlmostEqual(an.cost_estimate(self.archive("claude-opus-5", cache_write=1_000_000))["measured_usd"], 10)
+
+    def test_the_share_reads_the_efforts_and_days_of_the_one_model(self):
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=1_000_000)
+        a |= self.archive("claude-opus-5", "low", date="2026-08-07", cache_write=1_000_000, write_1h=1_000_000)
+        a |= self.archive("claude-opus-5", "max", date="2026-08-08", cache_write=2_000_000)
+        # Half of the recorded 2,000,000 are 5-minute: 6.25 + 10 + 2 * (0.5 * 6.25 + 0.5 * 10).
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 6.25 + 10 + 2 * 8.125)
+
+    def test_writes_cost_the_same_whatever_their_lifetime_off_claude(self):
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=1_000_000)
+        a |= self.archive("gpt-5.6-sol", date="2026-08-07", cache_write=1_000_000)
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 6.25 + 5)       # gpt-5.6-sol: $5 a write
+
+    def test_an_unpriced_model_reports_its_four_counters_not_its_lifetimes(self):
+        a = self.archive("claude-mystery-9", cache_write=1000, write_5m=400, write_1h=600, output=100)
+        self.assertEqual(an.cost_estimate(a), {"measured_usd": 0.0, "unpriced_tokens": 1100})
+
     def test_each_variant_resolves_to_its_own_row(self):
         for model, row in self.VARIANTS:
             with self.subTest(model=model):
-                self.assertIs(an.price_for(model), an.PRICE_USD_PER_MTOK[row] if row else None)
+                self.assertPricedBy(an.price_for(model), row)
 
     # Ids as a provider or a router spells them, and the row each is priced by.
     # The spelling goes; the rule that a variant word never falls back to its
@@ -828,7 +962,7 @@ class TestCostEstimate(unittest.TestCase):
     def test_provider_spellings_resolve_to_the_bare_models_row(self):
         for model, row in self.PROVIDER_IDS:
             with self.subTest(model=model):
-                self.assertIs(an.price_for(model), an.PRICE_USD_PER_MTOK[row] if row else None)
+                self.assertPricedBy(an.price_for(model), row)
 
     def test_a_provider_spelling_is_priced_on_the_date_like_the_bare_id(self):
         self.assertEqual(an.price_for("google/gemini-3.7-flash", "2027-01-01")["cache_read"], 0.15)
@@ -861,7 +995,7 @@ class TestCostEstimate(unittest.TestCase):
         self.assertAlmostEqual(an.cost_estimate(after)["measured_usd"], 1.50 + 7.50)
         self.assertEqual(an.price_for("gemini-3.7-flash", "2026-12-31")["cache_read"], 0.075)
         self.assertEqual(an.price_for("gemini-3.7-flash", "2027-01-01")["cache_read"], 0.15)
-        self.assertIs(an.price_for("gemini-3.5-flash", "2027-06-01"), an.PRICE_USD_PER_MTOK["gemini-3.5-flash"])
+        self.assertPricedBy(an.price_for("gemini-3.5-flash", "2027-06-01"), "gemini-3.5-flash")
 
     def test_empty_archive_costs_nothing(self):
         self.assertEqual(an.cost_estimate({}), {"measured_usd": 0.0, "unpriced_tokens": 0})

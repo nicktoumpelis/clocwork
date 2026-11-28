@@ -285,19 +285,31 @@ def energy_estimate(counters, measured_total, lifetime_total):
 # needs a row of its own, or it is priced as the shorter id.
 #
 # Anthropic: platform.claude.com/docs/en/about-claude/pricing, 2026-09-07;
-# the Claude 4 generation rechecked 2026-09-17, the Claude 5 generation
-# 2026-09-29. A point release whose id extends its predecessor's needs a row
-# of its own: Opus 5.5 costs less than Opus 5 and reads its cache at 0.05x
-# input, Fable 5.1 and Mythos 5.1 at 0.025x, every other model at 0.1x.
-# Mythos is Fable's limited-availability twin and is priced like it.
+# every Claude row rechecked against the page on 2026-11-28. A point release
+# whose id extends its predecessor's needs a row of its own: Opus 5.5 costs
+# less than Opus 5, and Fable 5.2 and Mythos 5.2 less than 5.1. The cache is
+# read at 0.05x input on Opus 5.5 and Sonnet 5.5, 0.025x on Fable and Mythos
+# 5.1 and 5.2, and 0.1x on every other model. Mythos is Fable's
+# limited-availability twin and is priced like it.
+# The page dates no price change. Sonnet 5.5 read its cache at 0.2 when this
+# table was checked on 2026-09-29 and reads it at 0.1 on 2026-11-28; when that
+# changed is not published, so its row holds the current price for every archived day.
+# Haiku 5.5 is the one model priced by prompt length. Its row is the tier for
+# prompts up to 100,000 tokens; the tier above it is not applied, for the
+# reason the GPT and Gemini tiers below are not: the archive holds daily sums,
+# not request sizes.
 # Opus 4 and 4.1 cost three times what 4.5 through 5 do, so each Opus 4.x
 # has a row of its own and the bare claude-opus-4 row, which a dated id falls
 # back to, is the original's.
 # Sonnet 4, 4.5 and 4.6 share one price, and one row.
-# Cache writes are priced at the one-hour rate: Claude Code writes its cache
-# with that TTL (98% of cache-write tokens in the current transcripts) and the
-# archive keeps one cache-write counter. Long context carries no premium on
-# these models.
+# A cache write costs 1.25x input for a five-minute lifetime and 2x for a
+# one-hour one, on every Claude row. A row's cache_write is the one-hour price;
+# price_for derives the five-minute price from the row's input. Claude Code's
+# sub-agents write their cache at five minutes and a main session's writes are
+# almost all one-hour ones; the archive keeps the split where the log gives it
+# (write_5m, write_1h), and cost_estimate prices the writes whose lifetime the
+# log does not say at the recorded share, else at the one-hour price. Long
+# context carries no premium on these models.
 #
 # OpenAI: developers.openai.com/api/docs/pricing, standard tier, 2026-09-16.
 # Cache writes have a price of their own from GPT-5.6 on; earlier models list
@@ -313,8 +325,10 @@ def energy_estimate(counters, measured_total, lifetime_total):
 # Pro models above 200K. Those tiers are not applied: the archive holds daily
 # sums, not request sizes, so every model is priced at its base tier.
 PRICE_USD_PER_MTOK = {
+    "claude-fable-5-2": {"input": 8.0,   "cache_write": 16.0,   "cache_read": 0.2,    "output": 40.0},
     "claude-fable-5-1": {"input": 10.0,  "cache_write": 20.0,   "cache_read": 0.25,   "output": 50.0},
     "claude-fable-5":   {"input": 10.0,  "cache_write": 20.0,   "cache_read": 1.0,    "output": 50.0},
+    "claude-mythos-5-2": {"input": 8.0,  "cache_write": 16.0,   "cache_read": 0.2,    "output": 40.0},
     "claude-mythos-5-1": {"input": 10.0, "cache_write": 20.0,   "cache_read": 0.25,   "output": 50.0},
     "claude-mythos-5":  {"input": 10.0,  "cache_write": 20.0,   "cache_read": 1.0,    "output": 50.0},
     "claude-opus-5-5":  {"input": 4.0,   "cache_write": 8.0,    "cache_read": 0.2,    "output": 20.0},
@@ -325,9 +339,10 @@ PRICE_USD_PER_MTOK = {
     "claude-opus-4-5":  {"input": 5.0,   "cache_write": 10.0,   "cache_read": 0.5,    "output": 25.0},
     "claude-opus-4-1":  {"input": 15.0,  "cache_write": 30.0,   "cache_read": 1.5,    "output": 75.0},
     "claude-opus-4":    {"input": 15.0,  "cache_write": 30.0,   "cache_read": 1.5,    "output": 75.0},
-    "claude-sonnet-5-5": {"input": 2.0,  "cache_write": 4.0,    "cache_read": 0.2,    "output": 10.0},
+    "claude-sonnet-5-5": {"input": 2.0,  "cache_write": 4.0,    "cache_read": 0.1,    "output": 10.0},
     "claude-sonnet-5":  {"input": 2.0,   "cache_write": 4.0,    "cache_read": 0.2,    "output": 10.0},
     "claude-sonnet-4":  {"input": 3.0,   "cache_write": 6.0,    "cache_read": 0.3,    "output": 15.0},
+    "claude-haiku-5-5": {"input": 0.1,   "cache_write": 0.2,    "cache_read": 0.01,   "output": 0.5},
     "claude-haiku-4-5": {"input": 1.0,   "cache_write": 2.0,    "cache_read": 0.1,    "output": 5.0},
     "gpt-6-astra":      {"input": 10.0,  "cache_write": 12.5,   "cache_read": 1.0,    "output": 50.0},
     "gpt-5.6-sol":      {"input": 4.0,   "cache_write": 5.0,    "cache_read": 0.4,    "output": 20.0},
@@ -361,6 +376,11 @@ PRICE_USD_PER_MTOK = {
     "gemini-2.5-flash":      {"input": 0.3,  "cache_write": 0.3,  "cache_read": 0.03,  "output": 2.5},
     "gemini-2.5-flash-lite": {"input": 0.1,  "cache_write": 0.1,  "cache_read": 0.01,  "output": 0.4},
 }
+
+# What a five-minute cache write costs, as a multiple of the input price, on
+# every Claude model (a one-hour write costs twice the input, the cache_write
+# of a row).
+ANTHROPIC_WRITE_5M = 1.25
 
 # List prices already announced to change: {row key: [(first day, row), ...]},
 # oldest first. Each archived day is priced at the row in force on it.
@@ -406,9 +426,23 @@ def price_id(model):
     return bare.replace(".", "-") if bare.startswith("claude-") else bare
 
 
+def family(model):
+    """The id of a model before its version, as price_id spells it: the text up
+    to its first digit, without the hyphen that led to it. 'claude-opus-5-5',
+    'claude-opus-4-8' and Bedrock's 'us.anthropic.claude-opus-4-1-…' are all
+    'claude-opus'."""
+    return re.split(r"[0-9]", price_id(model), maxsplit=1)[0].rstrip("-")
+
+
 def price_for(model, date=""):
     """The price row for a model id on a date ('YYYY-MM-DD'), or None when
-    the table does not know the model. Without a date, the table's row."""
+    the table does not know the model. Without a date, the table's row.
+
+    The row is a copy: the stored rows keep their four prices, and the copy
+    adds "cache_write_5m", what a cache write that lives five minutes costs.
+    That is ANTHROPIC_WRITE_5M times the input price on a Claude row, and the
+    row's one cache_write price on every other, which has no shorter lifetime.
+    """
     # Checked on the last path part as written, before price_id drops an
     # '@version' that a suffix may follow, and before the prefix rule, which
     # would read the suffix as a dated tail.
@@ -422,22 +456,63 @@ def price_for(model, date=""):
             for since, later in PRICE_CHANGES.get(key, ()):
                 if date >= since:
                     row = later
-            return row
+            five_minutes = row["input"] * ANTHROPIC_WRITE_5M if key.startswith("claude-") else row["cache_write"]
+            return {**row, "cache_write_5m": five_minutes}
     return None
+
+
+def five_minute_shares(archive_days):
+    """A function from a model id to the share of its cache writes that live
+    five minutes, as the archive's recorded writes say.
+
+    The share is by tokens: the 5-minute writes recorded over the 5-minute
+    and 1-hour ones, across every day and effort given. A model with none
+    recorded takes the share of its family (claude-opus for claude-opus-4-8),
+    and a family with none the share of everything recorded, which is 0 when
+    nothing is. Ids are compared as price_id spells them, so one model's
+    spellings count as one.
+    """
+    by_model, by_family, overall = {}, {}, [0, 0]
+    for day in archive_days.values():
+        for model, _, bucket in tu.buckets(day):
+            recorded = (bucket.get("write_5m", 0), bucket.get("write_1h", 0))
+            for totals in (by_model.setdefault(price_id(model), [0, 0]),
+                           by_family.setdefault(family(model), [0, 0]), overall):
+                totals[0] += recorded[0]
+                totals[1] += recorded[1]
+
+    def share(model):
+        for totals in (by_model[price_id(model)], by_family[family(model)], overall):
+            if totals[0] + totals[1]:
+                return totals[0] / (totals[0] + totals[1])
+        return 0.0
+    return share
 
 
 def cost_estimate(archive_days):
     """Measured usage priced per model and counter at API list prices, in US
     dollars, plus the tokens of any model the table does not know, which are
-    left out of the figure rather than priced at a guess."""
+    left out of the figure rather than priced at a guess.
+
+    A bucket's cache writes cost each recorded lifetime at its own price. The
+    part whose lifetime the log did not say is split at the share of recorded
+    writes that live five minutes (five_minute_shares), so a bucket recorded
+    in part has only its other part divided.
+    """
+    share = five_minute_shares(archive_days)
     usd, unpriced = 0.0, 0
     for date, day in archive_days.items():
-        for model, counters in tu.model_counts(day).items():
+        for model, _, bucket in tu.buckets(day):
             price = price_for(model, date)
             if price is None:
-                unpriced += sum(counters.values())
+                unpriced += tu.bucket_total(bucket)
                 continue
-            usd += sum(counters[name] * price[name] for name in price) / 1_000_000
+            short, hour = bucket.get("write_5m", 0), bucket.get("write_1h", 0)
+            unsaid = max(0, bucket["cache_write"] - short - hour)
+            fill = share(model)
+            usd += (sum(bucket[name] * price[name] for name in ("input", "output", "cache_read"))
+                    + (short + fill * unsaid) * price["cache_write_5m"]
+                    + (hour + (1 - fill) * unsaid) * price["cache_write"]) / 1_000_000
     return {"measured_usd": usd, "unpriced_tokens": unpriced}
 
 
