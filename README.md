@@ -436,7 +436,9 @@ as Claude Code's, and the tokens of versions 1 and 2 are filed as
 `unrecorded`, with no cache-write lifetimes. The file is replaced the next
 time a scan finds logs, and that first save keeps the old one beside it as
 `token_usage.v1.json` or `token_usage.v2.json`; a copy already there is left
-alone. A save that would lower any agent's total for any day is refused with
+alone. The kept copy is a snapshot of the archive at the moment it was
+converted, so going back to an older clocwork by copying it over
+`token_usage.json` discards everything archived since. A save that would lower any agent's total for any day is refused with
 an error and writes nothing. An archive of a version this clocwork does not
 know is refused with an error rather than read or overwritten, so an older
 clocwork refuses a version 3 archive.

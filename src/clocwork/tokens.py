@@ -31,9 +31,10 @@ WRITES = ("write_5m", "write_1h")
 UNRECORDED = "unrecorded"
 
 # days: {date: {"turns", "models": {model: {effort: bucket}}}}, where a bucket
-# holds the four COUNTERS, its "turns" and, where known, the WRITES; a record
-# whose usage is tied to commits also holds "commits": {hash: {"at", "models":
-# {model: {effort: bucket}}}}, whose buckets have no "turns";
+# holds the four COUNTERS, may hold its "turns" (a bucket converted from an
+# older version has none) and, where known, the WRITES; a record whose usage
+# is tied to commits also holds "commits": {hash: {"at", "models": {model:
+# {effort: bucket}}}}, whose buckets have no "turns";
 # malformed: lines that did not parse;
 # skipped: files that could not be read at all; held: sessions a source
 # chose not to archive this run, so that the archive keeps what it has.
@@ -269,12 +270,13 @@ def merge(archive, scanned):
     its logs pass out of the agent's retention window, so neither policy is
     safe alone: overwriting would let retention erase archived days, and
     skipping would freeze the current day at whatever it held on the first run
-    of the morning. Keeping the larger record does both jobs. It is decided
-    per source because agents' logs expire independently: one day can hold a
-    shrinking Claude Code record beside a growing Codex one.
+    of the morning. Never keeping the smaller record does both jobs; which of
+    two equal ones is kept is settled by the ties they hold, below. It is
+    decided per source because agents' logs expire independently: one day can
+    hold a shrinking Claude Code record beside a growing Codex one.
 
-    A scan with a larger total always replaces the archived record: tokens
-    come first. On an equal total the scan replaces it only if it ties at
+    A scan with a larger total always replaces the archived record, and a
+    smaller one never does: tokens come first. On an equal total the scan replaces it only if it ties at
     least as many tokens to commits (tied_total) as the archived record does,
     and otherwise the archived record stays whole. A tie goes to the scan so
     that a record converted from version 2, which holds everything as
