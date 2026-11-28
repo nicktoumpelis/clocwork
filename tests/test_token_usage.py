@@ -72,9 +72,33 @@ class TestConversion(unittest.TestCase):
     def test_version_3_is_left_alone_and_others_are_refused(self):
         v3 = tu.convert(2, {"d": {"claude-code": V2_DAY}})
         self.assertEqual(tu.convert(3, v3), v3)
-        for version in (None, 0, 4, 99):
+        # A version is an integer: 2.0 or true would pass by equality and name
+        # a kept copy token_usage.v2.0.json or token_usage.vTrue.json.
+        for version in (None, 0, 4, 99, 2.0, 3.0, True, "2"):
             with self.subTest(version=version), self.assertRaises(tu.ArchiveError):
-                tu.convert(version, {})
+                tu.convert(version, {"d": {"claude-code": V2_DAY}})
+
+    def test_a_damaged_old_record_is_refused_naming_its_day_and_source(self):
+        for damage in ("turns", "models", "input", "cache_write"):
+            with self.subTest(damage=damage):
+                record = copy.deepcopy(V2_DAY)
+                if damage in record:
+                    del record[damage]
+                else:
+                    del record["models"]["claude-haiku-4-5"][damage]
+                for version, days in ((2, {"2026-08-06": {"codex": record}}), (1, {"2026-08-06": record})):
+                    with self.assertRaises(tu.ArchiveError) as raised:
+                        tu.convert(version, days)
+                    message = str(raised.exception)
+                    self.assertIn("2026-08-06", message)
+                    self.assertIn("codex" if version == 2 else "claude-code", message)
+                    self.assertIn(repr(damage), message)
+
+    def test_an_old_record_of_the_wrong_shape_is_refused_naming_its_day_and_source(self):
+        for record in ({"turns": 1, "models": {"m": 5}}, {"turns": 1, "models": ["m"]}, ["turns"]):
+            with self.subTest(record=record), self.assertRaises(tu.ArchiveError) as raised:
+                tu.convert(2, {"2026-08-06": {"codex": record}})
+            self.assertIn("the codex record of 2026-08-06", str(raised.exception))
 
     def test_the_refusal_names_the_version_and_the_versions_that_are_read(self):
         with self.assertRaisesRegex(tu.ArchiveError, "version 4 token archive; this clocwork reads versions 1 to 3"):
@@ -360,13 +384,39 @@ class TestArchiveRoundTrip(unittest.TestCase):
     def test_an_unknown_version_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "token_usage.json")
-            for data in ({"version": 99, "days": {}}, {"days": {}}):
+            for data in ({"version": 99, "days": {}}, {"days": {}},
+                         {"version": 2.0, "days": {}}, {"version": True, "days": {}}):
                 with self.subTest(data=data):
                     self.write_raw(path, data)
                     with self.assertRaises(tu.ArchiveError) as raised:
                         tu.load(path)
                     self.assertIn(path, str(raised.exception))
-                    self.assertIn(f"version {data.get('version')} token archive", str(raised.exception))
+                    self.assertIn(f"version {data.get('version')} token archive; this clocwork reads versions 1 to 3",
+                                  str(raised.exception))
+                    with open(path, "rb") as f:
+                        before = f.read()
+                    with self.assertRaises(tu.ArchiveError):
+                        tu.save(path, {"2026-08-07": {"claude-code": entry(1)}})
+                    with open(path, "rb") as f:
+                        self.assertEqual(f.read(), before)
+                    self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_a_damaged_older_archive_is_refused_by_path_and_never_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            record = copy.deepcopy(V2_DAY)
+            del record["models"]["claude-opus-4-8"]["output"]
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": record}}})
+            with open(path, "rb") as f:
+                before = f.read()
+            for attempt in (lambda: tu.load(path), lambda: tu.save(path, {"2026-08-07": {"claude-code": entry(1)}})):
+                with self.assertRaises(tu.ArchiveError) as raised:
+                    attempt()
+                self.assertTrue(str(raised.exception).startswith(path + " is "), str(raised.exception))
+                self.assertIn("2026-08-06", str(raised.exception))
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
 
     def test_the_first_save_over_an_older_archive_keeps_it_once(self):
         with tempfile.TemporaryDirectory() as d:

@@ -309,18 +309,34 @@ def convert(version, days):
     bucket, with no turns of their own (the record keeps its turns) and no
     cache-write lifetimes, so no (date, source, model, counter) total moves.
     Version 3 is returned as it is. Pure: nothing it is given is changed.
+
+    A version is an integer: 2.0 or true is refused like any version this
+    clocwork does not read, rather than passing by equality. An older record
+    that lacks its turns, its models or a counter is refused by its date and
+    source, so a damaged archive stops the run before anything is written.
     """
+    if not isinstance(version, int) or isinstance(version, bool) or not 1 <= version <= VERSION:
+        raise ArchiveError(f"a version {version} token archive; this clocwork reads versions 1 to {VERSION}")
     if version == VERSION:
         return days
     if version == 1:
         days = {date: {LEGACY_SOURCE: day} for date, day in days.items()}
-    elif version != 2:
-        raise ArchiveError(f"a version {version} token archive; this clocwork reads versions 1 to {VERSION}")
-    return {date: {source: {"turns": entry["turns"],
-                            "models": {model: {UNRECORDED: {k: counts[k] for k in COUNTERS}}
-                                       for model, counts in entry["models"].items()}}
-                   for source, entry in sources.items()}
-            for date, sources in days.items()}
+    converted = {}
+    for date, sources in days.items():
+        converted[date] = {}
+        for source, entry in sources.items():
+            try:
+                converted[date][source] = {
+                    "turns": entry["turns"],
+                    "models": {model: {UNRECORDED: {k: counts[k] for k in COUNTERS}}
+                               for model, counts in entry["models"].items()}}
+            except KeyError as e:
+                raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
+                                   f"of {date} lacks {e.args[0]!r}") from None
+            except (TypeError, AttributeError):
+                raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
+                                   f"of {date} is not a record of turns and models") from None
+    return converted
 
 
 def kept_copy(path, version):
