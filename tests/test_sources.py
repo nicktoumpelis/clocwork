@@ -472,9 +472,11 @@ def lifetimes(repo, d):
 
 
 def rewritten(repo, d):
-    quiet_commit_session(repo, d)
+    """The quiet commit, amended after the session: `before` is the hash the
+    session saw and "H" the hash it has now, which the amend changed."""
+    before = quiet_commit_session(repo, d)
     fx._git(repo, "commit", "-q", "--amend", "--no-edit", date=TIE_DAY + "T12:40:00+00:00")
-    return {"H": fx._git(repo, "rev-parse", "HEAD")}
+    return {"H": fx._git(repo, "rev-parse", "HEAD"), "before": before}
 
 
 def failed_first(repo, d):
@@ -622,7 +624,8 @@ class TestClaudeCodeTies(unittest.TestCase):
 
     def test_the_tie_holds_after_the_commit_is_rewritten(self):
         hashes, days = self.scan(rewritten)
-        self.assertEqual(list(days[TIE_DAY]["commits"]), [hashes["H"]])
+        self.assertNotEqual(hashes["before"], hashes["H"])                  # the amend did change the hash
+        self.assertEqual(list(days[TIE_DAY]["commits"]), [hashes["H"]])     # and the tie is under the new one only
         self.assertEqual(tu.source_total(days[TIE_DAY]["commits"][hashes["H"]]), 3 * TOKENS)
 
     def test_a_failed_commit_carries_its_turns_to_the_one_that_worked(self):

@@ -293,11 +293,11 @@ def merge(archive, scanned):
     smaller one never does: tokens come first. On an equal total the scan
     replaces it only if it ties at least as many tokens to commits
     (tied_total) as the archived record does, and otherwise the archived
-    record stays whole. A tie goes to the scan so
-    that a record converted from version 2, which holds everything as
-    UNRECORDED, can be replaced by a scan that says which effort each token
-    was spent at, and so that a rebase, which re-keys the same ties under new
-    hashes, leaves the scan's live keys. A scan made while git cannot answer,
+    record stays whole. A tie goes to the scan so that a record converted from
+    version 1 or 2, which holds everything as UNRECORDED, can be replaced by a
+    scan that says which effort each token was spent at, and so that a
+    rebase, which re-keys the same ties under new hashes, leaves the scan's
+    live keys. A scan made while git cannot answer,
     or after a branch's commits have left every ref, sees the same turns and
     no ties, and would otherwise erase ties the archive is the only home of.
     The winning record brings its own commits.

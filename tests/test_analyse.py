@@ -685,13 +685,17 @@ class TestCostEstimate(unittest.TestCase):
         bucket.update(counters)
         return {date: {"turns": 1, "models": {model: {effort: bucket}}}}
 
-    def assertPricedBy(self, price, row):
-        """`price` is the stored row's four prices, whatever it carries beside
-        them; a row of None is no price at all."""
-        if row is None:
+    def assertPricedBy(self, model, key, date=""):
+        """`model` resolves to the price table's row `key` (None: to no row,
+        and so to no price). The key is pinned, not only the four prices it
+        stands for: rows that cost the same would otherwise stand in for each
+        other. price_for adds a key of its own to the stored row's four."""
+        self.assertEqual(an.price_key(model), key)
+        price = an.price_for(model, date)
+        if key is None:
             self.assertIsNone(price)
         else:
-            self.assertEqual({k: price[k] for k in self.PRICED}, an.PRICE_USD_PER_MTOK[row])
+            self.assertEqual({k: price[k] for k in self.PRICED}, an.PRICE_USD_PER_MTOK[key])
 
     def test_each_counter_at_its_own_rate(self):
         # Opus 5: $5 input, $10 one-hour cache write, $0.50 cache read, $25 output per MTok.
@@ -926,7 +930,7 @@ class TestCostEstimate(unittest.TestCase):
     def test_each_variant_resolves_to_its_own_row(self):
         for model, row in self.VARIANTS:
             with self.subTest(model=model):
-                self.assertPricedBy(an.price_for(model), row)
+                self.assertPricedBy(model, row)
 
     # Ids as a provider or a router spells them, and the row each is priced by.
     # The spelling goes; the rule that a variant word never falls back to its
@@ -972,7 +976,7 @@ class TestCostEstimate(unittest.TestCase):
     def test_provider_spellings_resolve_to_the_bare_models_row(self):
         for model, row in self.PROVIDER_IDS:
             with self.subTest(model=model):
-                self.assertPricedBy(an.price_for(model), row)
+                self.assertPricedBy(model, row)
 
     def test_a_provider_spelling_is_priced_on_the_date_like_the_bare_id(self):
         self.assertEqual(an.price_for("google/gemini-3.7-flash", "2027-01-01")["cache_read"], 0.15)
@@ -1005,7 +1009,7 @@ class TestCostEstimate(unittest.TestCase):
         self.assertAlmostEqual(an.cost_estimate(after)["measured_usd"], 1.50 + 7.50)
         self.assertEqual(an.price_for("gemini-3.7-flash", "2026-12-31")["cache_read"], 0.075)
         self.assertEqual(an.price_for("gemini-3.7-flash", "2027-01-01")["cache_read"], 0.15)
-        self.assertPricedBy(an.price_for("gemini-3.5-flash", "2027-06-01"), "gemini-3.5-flash")
+        self.assertPricedBy("gemini-3.5-flash", "gemini-3.5-flash", "2027-06-01")
 
     def test_empty_archive_costs_nothing(self):
         self.assertEqual(an.cost_estimate({}), {"measured_usd": 0.0, "unpriced_tokens": 0})

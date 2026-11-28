@@ -389,8 +389,22 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn("  archive: 2 days, 4,000 tokens (unchanged)", lines[at + 1:])
         self.assertIn("  effort: recorded for 1 of 2 days, 75.0% of tokens", lines[at + 1:])
         self.assertIn("  writes: cache lifetime recorded for 60.0% of cache-write tokens", lines[at + 1:])
-        self.assertIn(f"  measured: $1.50 -> ${self.tokens_block()['cost_usd']:,.2f}", lines[at + 1:])
-        self.assertTrue(any(l.startswith("  lifetime: $") for l in lines[at + 1:]))
+        # claude-opus-5 lists, per million tokens, $5 input, $25 output, $0.50 cache read, $6.25 for a
+        # five-minute cache write and $10 for a one-hour one. The two days archive_two_days writes:
+        #   2026-08-05, a write of 400 with no lifetime recorded, priced at the share of the model's recorded
+        #   writes that live five minutes (200 of the 600, one third), so 400 * (6.25 / 3 + 10 * 2 / 3) = 3,500:
+        #     100 * 5 + 200 * 25 + 300 * 0.5 + 3,500 = 500 + 5,000 + 150 + 3,500 = 9,150
+        #   2026-08-06, writes of 200 at five minutes and 400 at one hour:
+        #     500 * 5 + 900 * 25 + 1,000 * 0.5 + 200 * 6.25 + 400 * 10 = 2,500 + 22,500 + 500 + 1,250 + 4,000 = 30,750
+        # 39,900 per million is $0.0399. Both days are measured and none estimated, so the lifetime
+        # cost is the measured one; and the lifetime figure of the output this run replaced, which the
+        # run before it wrote from the same archive, is the same.
+        block = self.tokens_block()
+        self.assertEqual(block["estimated_total"], 0)
+        self.assertAlmostEqual(block["cost_usd"], 0.0399)
+        self.assertAlmostEqual(block["lifetime_cost_usd"], 0.0399)
+        self.assertIn("  measured: $1.50 -> $0.04", lines[at + 1:])
+        self.assertIn("  lifetime: $0.04 -> $0.04", lines[at + 1:])
         self.assertIn("  unpriced: 0 -> 0 tokens", lines[at + 1:])
         self.assertNotIn("\x1b", out)
         self.assertNotIn("\r", out)

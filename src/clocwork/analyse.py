@@ -440,15 +440,14 @@ def family(model):
     return re.split(r"[0-9]", price_id(model), maxsplit=1)[0].rstrip("-")
 
 
-def price_for(model, date=""):
-    """The price row for a model id on a date ('YYYY-MM-DD'), or None when
-    the table does not know the model. Without a date, the table's row.
+def price_key(model):
+    """The key of the price table's row a model id resolves to, or None when
+    the table does not know the model. No date is involved: a scheduled price
+    change (PRICE_CHANGES) alters what the row costs, not which row it is.
 
-    The row is a copy: the stored rows keep their four prices, and the copy
-    adds "cache_write_5m", what a cache write that lives five minutes costs.
-    That is ANTHROPIC_WRITE_5M times the input price on a Claude row, and the
-    row's one cache_write price on every other, which has no shorter lifetime.
-    """
+    The longest key that is the id, or that the id continues after a hyphen,
+    wins, unless what follows holds a variant word (VARIANT_WORDS). An id with
+    a router's colon suffix (':free') has no row."""
     # Checked on the last path part as written, before price_id drops an
     # '@version' that a suffix may follow, and before the prefix rule, which
     # would read the suffix as a dated tail.
@@ -458,13 +457,28 @@ def price_for(model, date=""):
     for key in sorted(PRICE_USD_PER_MTOK, key=len, reverse=True):
         if model == key or (model.startswith(key + "-")
                             and not VARIANT_WORDS.intersection(model[len(key) + 1:].split("-"))):
-            row = PRICE_USD_PER_MTOK[key]
-            for since, later in PRICE_CHANGES.get(key, ()):
-                if date >= since:
-                    row = later
-            five_minutes = row["input"] * ANTHROPIC_WRITE_5M if key.startswith("claude-") else row["cache_write"]
-            return {**row, "cache_write_5m": five_minutes}
+            return key
     return None
+
+
+def price_for(model, date=""):
+    """The price row for a model id on a date ('YYYY-MM-DD'), or None when
+    the table does not know the model. Without a date, the table's row.
+
+    The row is a copy: the stored rows keep their four prices, and the copy
+    adds "cache_write_5m", what a cache write that lives five minutes costs.
+    That is ANTHROPIC_WRITE_5M times the input price on a Claude row, and the
+    row's one cache_write price on every other, which has no shorter lifetime.
+    """
+    key = price_key(model)
+    if key is None:
+        return None
+    row = PRICE_USD_PER_MTOK[key]
+    for since, later in PRICE_CHANGES.get(key, ()):
+        if date >= since:
+            row = later
+    five_minutes = row["input"] * ANTHROPIC_WRITE_5M if key.startswith("claude-") else row["cache_write"]
+    return {**row, "cache_write_5m": five_minutes}
 
 
 def five_minute_shares(archive_days):

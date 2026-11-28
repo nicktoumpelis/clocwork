@@ -1,7 +1,9 @@
 """Which commit a tool call made and which commit a turn led to."""
+import json
 import os
+import subprocess
+import sys
 import tempfile
-import time
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -143,15 +145,48 @@ class TestIsCommit(unittest.TestCase):
         ("many line continuations", "git" + " \\\n" * 10000 + "x"),
     )
 
+    # Run in a child process that imports ADVERSARIAL from this class, so the
+    # inputs are defined in one place. A pattern that backtracks without end
+    # never returns from is_commit, so the time is bounded from outside: the
+    # child is killed at the timeout and the test fails, rather than hanging.
+    TIMED = """
+import json, time
+from clocwork import ties
+from tests.test_ties import TestIsCommit
+
+rows = []
+for name, command in TestIsCommit.ADVERSARIAL:
+    start = time.perf_counter()
+    without = ties.is_commit(command)
+    middle = time.perf_counter()
+    with_commit = ties.is_commit(command + " && git commit -q -m x")
+    end = time.perf_counter()
+    rows.append([name, len(command), max(middle - start, end - middle), without, with_commit])
+print(json.dumps(rows))
+"""
+    TIMEOUT = 60                                      # seconds, for every input together
+    BOUND = 0.25                                      # seconds, for each; a linear read takes a few milliseconds
+
     def test_a_long_command_is_matched_in_time_linear_in_its_length(self):
-        for name, command in self.ADVERSARIAL:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            [os.path.join(root, "src")] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])))
+        try:
+            run = subprocess.run([sys.executable, "-B", "-c", self.TIMED], cwd=root, env=env,
+                                 capture_output=True, text=True, timeout=self.TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.fail(f"is_commit did not finish the long commands within {self.TIMEOUT} seconds: "
+                      "the pattern backtracks")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rows = json.loads(run.stdout)
+        self.assertEqual([row[0] for row in rows], [name for name, _ in self.ADVERSARIAL])
+        for name, length, seconds, without, with_commit in rows:
             with self.subTest(command=name):
-                self.assertGreater(len(command), 20000)
-                start = time.perf_counter()
-                self.assertFalse(ties.is_commit(command))
-                self.assertLess(time.perf_counter() - start, 1.0)
+                self.assertGreater(length, 20000)
+                self.assertFalse(without)
                 # The same command with a commit after it is still a commit.
-                self.assertTrue(ties.is_commit(command + " && git commit -q -m x"))
+                self.assertTrue(with_commit)
+                self.assertLess(seconds, self.BOUND)
 
     def test_commit_must_be_gits_subcommand(self):
         for command in self.COMMITS:

@@ -54,9 +54,9 @@ All notable changes to clocwork are recorded here. The format follows
 - A scan whose record for a day and agent holds as many tokens as the
   archived one replaces it when it ties at least as many tokens to commits;
   before, only a larger record replaced it. A day converted from an older
-  archive now takes the efforts its logs still show, and a scan of the same
-  turns that ties fewer tokens to commits leaves the ties already archived
-  alone.
+  archive now takes the efforts its logs show while they still hold all its
+  tokens, and a scan of the same turns that ties fewer tokens to commits
+  leaves the ties already archived alone.
 
 ### Fixed
 

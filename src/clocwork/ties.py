@@ -7,7 +7,8 @@ a session and a commit: commits are often made quietly (`git commit -q` prints
 no hash) and are often rewritten afterwards (a rebase or an amend changes the
 hash and the commit time but keeps the author time). Neither the hash a call
 printed nor the commit time can be trusted, so a commit is found by its author
-time, and by its subject where several calls commit in the same second.
+time, which puts it in a call's bracket, and by its subject, which the call's
+command shows, where a bracket holds several commits.
 
 This module knows nothing about transcripts: it takes calls as (start, end,
 command) in epoch seconds, and sessions as turn and event times, and returns
@@ -70,12 +71,13 @@ def is_commit(command):
 
 
 def repo_commits(repo, since=None):
-    """Every non-merge commit of every ref of the repository, as Commits by
-    author time, or [] when git cannot run, the path is not a repository or
-    git fails. `since` ('YYYY-MM-DD') bounds the log, and git reads it against
-    the committer time, not the author time. A rewritten commit's committer
-    time is normally later than its author time, so the bound errs towards
-    keeping more. A commit whose committer time is earlier than the bound
+    """Every non-merge commit of every ref of the repository, as Commits (each
+    carries its hash, its author time and its subject) in no promised order,
+    or [] when git cannot run, the path is not a repository or git fails.
+    `since` ('YYYY-MM-DD') bounds the log, and git reads it against the
+    committer time, not the author time. A rewritten commit's committer time
+    is normally later than its author time, so the bound errs towards keeping
+    more. A commit whose committer time is earlier than the bound
     (clock skew, an explicit committer date) is missed, and so is not tied."""
     command = ["git", "-C", repo, "log", "--all", "--no-merges", "--format=%H%x09%at%x09%s"]
     if since:
@@ -117,11 +119,11 @@ def resolve(calls, commits):
     Commits with the same author time and subject are taken as one, under
     the lowest of their hashes, before either pass. They are copies of one
     commit, which every ref lists (a cherry-pick, a rebase whose source ref
-    survives, a backup branch), and the analysis meets a tie by its hash or,
-    failing that, by its author time, so either copy's hash serves. Kept
-    apart, they would split every turn between them, or, unnamed, be two
-    candidates and lose the tie. The accepted cost: two genuinely different
-    commits made in the same second with the same subject are one tie.
+    survives, a backup branch), and the author time, which is archived with
+    the tie, identifies it whichever hash is kept. Kept apart, they would
+    split every turn between them, or, unnamed, be two candidates and lose
+    the tie. The accepted cost: two genuinely different commits made in the
+    same second with the same subject are one tie.
     """
     copies = {}
     for c in sorted(commits, key=lambda c: c.hash):

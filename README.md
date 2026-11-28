@@ -434,11 +434,11 @@ The archive is version 3. An older one is read and converted in memory
 without changing a count: version 1, which holds Claude Code's only, is read
 as Claude Code's, and the tokens of versions 1 and 2 are filed as
 `unrecorded`, with no cache-write lifetimes. The file is replaced the next
-time a scan finds logs, and that first save keeps the old one beside it as
-`token_usage.v1.json` or `token_usage.v2.json`; a copy already there is left
-alone. The kept copy is a snapshot of the archive at the moment it was
-converted, so going back to an older clocwork by copying it over
-`token_usage.json` discards everything archived since. A save that would
+time a scan finds usage in an agent's logs, and that first save keeps the old
+one beside it as `token_usage.v1.json` or `token_usage.v2.json`; a copy
+already there is left alone. The kept copy is a snapshot of the archive at
+the moment it was converted, so going back to an older clocwork by copying it
+over `token_usage.json` discards everything archived since. A save that would
 lower any agent's total for any day is refused with an error and writes
 nothing. An archive of a version this clocwork does not know is refused with
 an error rather than read or overwritten, so an older clocwork refuses a
@@ -547,9 +547,9 @@ store unreadable for that run — the session is held back and the run says
 so, rather than read from its snapshots. The archive keeps the larger record
 for each day, so a session that moved to its shutdown days would be counted
 on both. What earlier runs archived for a held session stays unless that
-day's record from a later run outgrows it, and a session whose rows were
-gone before any run saw it is not counted at all. With no store at all, the
-snapshots are read.
+day's record from a later run matches or outgrows it, and a session whose
+rows were gone before any run saw it is not counted at all. With no store at
+all, the snapshots are read.
 
 A session from an earlier release, or whose log names none at its start, is
 read from whichever of the two holds more tokens: the snapshots for one
