@@ -117,6 +117,20 @@ def split(counts, n):
             for i in range(n)]
 
 
+def split_turn(counts, n):
+    """One turn's counts shared out over the n commits it led to, as split()
+    shares them, with each part's cache-write lifetimes then held to that
+    part's own cache writes (writes()). split() shares every key on its own,
+    so a turn of 2 writes, 1 of them five-minute and 1 one-hour, would give
+    one part 1 write and 2 lifetimes. The four counters still sum exactly to
+    the turn's; a part's lifetimes may sum to less than the turn's."""
+    parts = split(counts, n)
+    for part in parts:
+        if any(k in part for k in WRITES):
+            part.update(writes(part["cache_write"], part.get("write_5m"), part.get("write_1h")))
+    return parts
+
+
 def count(value):
     """A token count as written, or 0 for anything that is not an integer.
     A missing count is ordinary (older Codex usage has no cache-write field);

@@ -560,6 +560,23 @@ def several(repo, d):
     return {"HX": hx, "HY": hy}
 
 
+def several_lifetimes(repo, d):
+    """`several`, with a first turn whose 100 cache writes are 51 five-minute
+    and 49 one-hour: shared out counter by counter, the earlier commit would
+    get 50 writes and 26 + 25 lifetimes. The call's own turn runs at another
+    effort, so the first turn's bucket in each commit is its share alone."""
+    hx = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+    hy = make_commit(repo, "Fix lexer", TIE_DAY + "T12:10:00+00:00")
+    write_transcripts(d, {"s1.jsonl": [
+        tie_turn("msg_t1", "12:00:00", cache_creation={"ephemeral_5m_input_tokens": 51,
+                                                       "ephemeral_1h_input_tokens": 49}),
+        tie_call("toolu_c1", "12:09:58", 'git commit -q -m "Add parser" && git commit -q -m "Fix lexer"',
+                 effort="low"),
+        call_result("toolu_c1", TIE_DAY, "12:10:01"),
+    ]})
+    return {"HX": hx, "HY": hy}
+
+
 def no_ids(repo, d):
     h = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
     write_transcripts(d, {
@@ -658,6 +675,18 @@ class TestClaudeCodeTies(unittest.TestCase):
         self.assertEqual(tu.source_total(tied[max(hashes.values())]), 1665)
         self.assertEqual(sum(tu.source_total(e) for e in tied.values()), 3 * TOKENS)
 
+    def test_a_split_turn_s_lifetimes_never_exceed_each_commit_s_cache_writes(self):
+        hashes, days = self.scan(several_lifetimes)
+        day = days[TIE_DAY]
+        parts = [day["commits"][h]["models"]["claude-sonnet-5-5"]["high"] for h in hashes.values()]
+        for part in parts:
+            self.assertLessEqual(part["write_5m"] + part["write_1h"], part["cache_write"], part)
+        # The four counters are still shared out exactly.
+        bucket = day["models"]["claude-sonnet-5-5"]["high"]
+        for k in tu.COUNTERS:
+            self.assertEqual(sum(part[k] for part in parts), bucket[k], k)
+        self.assertEqual(sum(tu.source_total(day["commits"][h]) for h in hashes.values()), 2 * TOKENS)
+
     def test_a_turn_with_no_id_is_tied_in_its_own_session_only(self):
         hashes, days = self.scan(no_ids)
         day = days[TIE_DAY]
@@ -744,7 +773,7 @@ class TestClaudeCodeTies(unittest.TestCase):
 
     def test_tied_tokens_never_exceed_the_record(self):
         for scenario in (quiet, lifetimes, rewritten, failed_first, day_before, sub_agent, two_sessions,
-                         resumed, resumed_read_first, several, no_ids):
+                         resumed, resumed_read_first, several, several_lifetimes, no_ids):
             with self.subTest(scenario=scenario.__name__):
                 with tempfile.TemporaryDirectory() as tmp:
                     repo, d = make_repo(os.path.join(tmp, "MyApp")), os.path.join(tmp, "projects")

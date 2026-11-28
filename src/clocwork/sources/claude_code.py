@@ -270,7 +270,7 @@ class _Collected:
             tokens.record(days, date, model, counts, effort=effort)
             commits = tied.get(key)
             if commits:
-                for commit, part in zip(commits, tokens.split(counts, len(commits))):
+                for commit, part in zip(commits, tokens.split_turn(counts, len(commits))):
                     tokens.record_commit(days, date, commit.hash, commit.at, model, part, effort=effort)
         return days
 

@@ -796,6 +796,17 @@ class TestCounters(unittest.TestCase):
                     self.assertEqual(sum(p[key] for p in parts), value)
                 self.assertTrue(all(set(p) == set(counts) for p in parts))
 
+    def test_a_turn_split_over_commits_holds_each_part_s_lifetimes_to_its_cache_writes(self):
+        turn = {"input": 3, "output": 5, "cache_read": 7, "cache_write": 2, "write_5m": 1, "write_1h": 1}
+        parts = tu.split_turn(turn, 2)
+        for part in parts:
+            self.assertLessEqual(part["write_5m"] + part["write_1h"], part["cache_write"], part)
+        for k in tu.COUNTERS:
+            self.assertEqual(sum(part[k] for part in parts), turn[k], k)
+        # A turn whose log gives no lifetimes is split as split() splits it.
+        plain = {"input": 3, "output": 5, "cache_read": 7, "cache_write": 2}
+        self.assertEqual(tu.split_turn(plain, 2), tu.split(plain, 2))
+
     def test_epoch_reads_utc_and_offset_stamps(self):
         self.assertEqual(tu.epoch("2026-11-20T12:00:00.000Z"), 1795176000.0)
         self.assertEqual(tu.epoch("2026-11-20T13:00:00+01:00"), 1795176000.0)
