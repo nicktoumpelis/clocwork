@@ -92,6 +92,30 @@ def day_ms(stamp):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
 
 
+def epoch(stamp):
+    """Seconds since 1970 of an ISO 8601 timestamp, or None when the value is
+    not one. A stamp with an offset is moved to UTC; one with no zone is UTC,
+    as day() reads it."""
+    if not isinstance(stamp, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def split(counts, n):
+    """`counts` shared out over n parts: n dicts with the same keys, whose
+    values sum exactly to the original's, the remainders going to the first
+    parts. The share of one turn's tokens that each of the n commits it led to
+    carries, with no token counted twice or lost."""
+    return [{key: value // n + (1 if i < value % n else 0) for key, value in counts.items()}
+            for i in range(n)]
+
+
 def count(value):
     """A token count as written, or 0 for anything that is not an integer.
     A missing count is ordinary (older Codex usage has no cache-write field);

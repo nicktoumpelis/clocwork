@@ -1,0 +1,196 @@
+"""Which commit a tool call made and which commit a turn led to."""
+import os
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from unittest import mock
+
+from clocwork import ties
+from tests import repo_fixture as fx
+
+T = 1795176000                                   # 2026-11-20T12:00:00Z
+
+
+def iso(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def commit(repo, name, subject, at):
+    """One commit of a file called `name`, authored and committed at `at`."""
+    fx._write(repo, name, subject + "\n")
+    fx._git(repo, "add", ".")
+    fx._git(repo, "commit", "-q", "-m", subject, date=iso(at))
+
+
+class TestRepoCommits(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = tmp.name
+        fx._git(self.repo, "init", "-q", "-b", "main")
+
+    def test_commits_of_every_ref_with_author_time_and_subject(self):
+        commit(self.repo, "a.py", "Add parser", T)
+        fx._git(self.repo, "checkout", "-q", "-b", "side")
+        commit(self.repo, "b.py", "Fix lexer", T + 60)
+        fx._git(self.repo, "checkout", "-q", "main")
+        found = ties.repo_commits(self.repo)
+        self.assertEqual({(c.at, c.subject) for c in found}, {(T, "Add parser"), (T + 60, "Fix lexer")})
+        self.assertEqual({c.hash for c in found},
+                         set(fx._git(self.repo, "log", "--all", "--format=%H").split()))
+
+    def test_author_time_survives_a_rewrite(self):
+        commit(self.repo, "a.py", "Add parser", T)
+        fx._git(self.repo, "commit", "-q", "--amend", "--no-edit", date=iso(T + 900))
+        (c,) = ties.repo_commits(self.repo)
+        self.assertEqual(c.at, T)
+        # The rewrite did move the commit time, so the commit time is the wrong key.
+        self.assertEqual(int(fx._git(self.repo, "log", "-1", "--format=%ct")), T + 900)
+
+    def test_since_bounds_the_log(self):
+        commit(self.repo, "a.py", "Add parser", T)
+        commit(self.repo, "b.py", "Fix lexer", T + 3 * 86400)
+        self.assertEqual([c.at for c in ties.repo_commits(self.repo, since="2026-11-22")], [T + 3 * 86400])
+
+    def test_merges_are_left_out(self):
+        commit(self.repo, "a.py", "Add parser", T)
+        fx._git(self.repo, "checkout", "-q", "-b", "side")
+        commit(self.repo, "b.py", "Fix lexer", T + 60)
+        fx._git(self.repo, "checkout", "-q", "main")
+        commit(self.repo, "c.py", "Add printer", T + 120)
+        fx._git(self.repo, "merge", "-q", "--no-ff", "-m", "Merge side", "side", date=iso(T + 180))
+        self.assertEqual(sorted(c.subject for c in ties.repo_commits(self.repo)),
+                         ["Add parser", "Add printer", "Fix lexer"])
+
+    def test_a_subject_with_a_tab_is_kept_whole(self):
+        commit(self.repo, "a.py", "Add\tparser", T)
+        self.assertEqual([c.subject for c in ties.repo_commits(self.repo)], ["Add\tparser"])
+
+    def test_a_path_that_is_not_a_repository_has_no_commits(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ties.repo_commits(d), [])
+            self.assertEqual(ties.repo_commits(os.path.join(d, "absent")), [])
+
+    def test_git_missing_is_no_commits(self):
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            self.assertEqual(ties.repo_commits("/anywhere"), [])
+
+
+class TestIsCommit(unittest.TestCase):
+    def test_a_git_commit_is_recognised(self):
+        for command in ("git commit -q -m x", "cd /r && git -C /r commit -F m", "git add . && git commit --amend"):
+            with self.subTest(command=command):
+                self.assertTrue(ties.is_commit(command))
+
+    def test_other_commands_are_not(self):
+        for command in ("git status", "git log --oneline", "echo commit", "ls | grep git; echo commit"):
+            with self.subTest(command=command):
+                self.assertFalse(ties.is_commit(command))
+
+
+class TestResolve(unittest.TestCase):
+    A, B = ties.Commit("a" * 40, T, "Add parser"), ties.Commit("b" * 40, T, "Fix lexer")
+
+    def test_a_quiet_commit_is_found_by_author_time(self):
+        self.assertEqual(ties.resolve({"c1": (T - 3, T + 1, "git commit -q -F msg.txt")}, [self.A]),
+                         {"c1": [self.A]})
+
+    def test_the_bracket_has_two_seconds_of_slack_and_no_more(self):
+        for start, end, found in ((T + 1, T + 2, True), (T + 2, T + 5, True), (T + 3, T + 5, False),
+                                  (T - 9, T - 3, False)):
+            with self.subTest(start=start):
+                self.assertEqual(bool(ties.resolve({"c1": (start, end, "git commit -q")}, [self.A])), found)
+
+    def test_two_sessions_committing_in_the_same_second_are_told_apart_by_subject(self):
+        calls = {"c1": (T - 1, T + 1, 'git commit -q -m "Add parser"'),
+                 "c2": (T - 1, T + 1, 'git commit -q -m "Fix lexer"')}
+        self.assertEqual(ties.resolve(calls, [self.A, self.B]), {"c1": [self.A], "c2": [self.B]})
+
+    def test_one_command_that_makes_several_commits_gets_them_all(self):
+        cmd = 'git commit -q -m "Add parser" a.py && git commit -q -m "Fix lexer" b.py'
+        self.assertEqual(ties.resolve({"c1": (T - 1, T + 1, cmd)}, [self.B, self.A]), {"c1": [self.A, self.B]})
+
+    def test_the_commits_of_a_call_are_ordered_by_time_then_hash(self):
+        early = ties.Commit("f" * 40, T - 1, "Add parser")
+        late = ties.Commit("0" * 40, T + 1, "Fix lexer")
+        tie_a = ties.Commit("1" * 40, T, "Add parser again")
+        tie_b = ties.Commit("2" * 40, T, "Add parser twice")
+        cmd = " && ".join('git commit -m "%s"' % c.subject for c in (late, tie_b, tie_a, early))
+        got = ties.resolve({"c1": (T - 1, T + 1, cmd)}, [late, tie_b, early, tie_a])
+        self.assertEqual(got, {"c1": [early, tie_a, tie_b, late]})
+
+    def test_an_unnamed_commit_two_calls_could_both_have_made_goes_to_neither(self):
+        calls = {"c1": (T - 1, T + 1, "git commit -q -F m"), "c2": (T - 1, T + 1, "git commit -q -F m")}
+        self.assertEqual(ties.resolve(calls, [self.A]), {})
+
+    def test_a_named_claim_removes_a_commit_from_the_unnamed(self):
+        calls = {"c1": (T - 1, T + 1, 'git commit -q -m "Add parser"'), "c2": (T - 1, T + 1, "git commit -q -F m")}
+        self.assertEqual(ties.resolve(calls, [self.A]), {"c1": [self.A]})
+
+    def test_an_empty_subject_never_names_a_commit(self):
+        empty = ties.Commit("c" * 40, T, "")
+        other = ties.Commit("d" * 40, T, "Other")
+        self.assertEqual(ties.resolve({"c1": (T - 1, T + 1, "git commit -q --allow-empty-message")},
+                                      [empty, other]), {})
+
+    def test_a_call_with_several_unnamed_candidates_gets_none(self):
+        self.assertEqual(ties.resolve({"c1": (T - 1, T + 1, "git commit -q -F m")}, [self.A, self.B]), {})
+
+    def test_only_the_start_of_a_long_subject_has_to_be_in_the_command(self):
+        subject = "Tie a session's turns to the commit that followed them, after a rewrite"
+        long_commit = ties.Commit("e" * 40, T, subject)
+        cmd = 'git commit -q -m "%s"' % subject[:ties.SUBJECT]
+        self.assertEqual(ties.resolve({"c1": (T - 1, T + 1, cmd)}, [long_commit]), {"c1": [long_commit]})
+
+    def test_a_call_gets_only_the_commits_it_names_when_it_names_any(self):
+        cmd = 'git commit -q -m "Add parser"'
+        self.assertEqual(ties.resolve({"c1": (T - 1, T + 1, cmd)}, [self.A, self.B]), {"c1": [self.A]})
+
+    def test_a_commit_outside_every_bracket_is_ignored(self):
+        self.assertEqual(ties.resolve({"c1": (T + 100, T + 101, 'git commit -m "Add parser"')}, [self.A]), {})
+
+    def test_no_calls_resolve_nothing(self):
+        self.assertEqual(ties.resolve({}, [self.A]), {})
+        self.assertEqual(ties.resolve({"c1": (T, T, "git commit")}, []), {})
+
+
+class TestTie(unittest.TestCase):
+    X, Y = ties.Commit("a" * 40, T + 10, "x"), ties.Commit("b" * 40, T + 30, "y")
+    R = {"cx": [X], "cy": [Y]}
+
+    def test_a_turn_goes_to_the_next_commit_of_its_session(self):
+        s = {"s": ([(T, "t1"), (T + 10, "t2"), (T + 11, "t3"), (T + 31, "t4")], [(T + 10, "cx"), (T + 30, "cy")])}
+        self.assertEqual(ties.tie(s, self.R), {"t1": [self.X], "t2": [self.X], "t3": [self.Y]})
+
+    def test_an_unresolved_call_carries_its_turns_forward(self):
+        s = {"s": ([(T, "t1"), (T + 6, "t2")], [(T + 5, "failed"), (T + 30, "cy")])}
+        self.assertEqual(ties.tie(s, self.R), {"t1": [self.Y], "t2": [self.Y]})
+
+    def test_a_session_that_never_commits_ties_nothing(self):
+        self.assertEqual(ties.tie({"s": ([(T, "t1")], [])}, self.R), {})
+
+    def test_a_replayed_tail_is_tied_by_the_session_that_goes_on_to_commit(self):
+        # Session a ends untied after t2; b replays a's turns and its commit, then commits y.
+        a = ([(T, "t1"), (T + 11, "t2")], [(T + 10, "cx")])
+        b = ([(T, "t1"), (T + 11, "t2"), (T + 20, "t3")], [(T + 10, "cx"), (T + 30, "cy")])
+        want = {"t1": [self.X], "t2": [self.Y], "t3": [self.Y]}
+        self.assertEqual(ties.tie({"a": a, "b": b}, self.R), want)
+        self.assertEqual(ties.tie({"b": b, "a": a}, self.R), want)
+
+    def test_the_earliest_following_commit_wins_across_forks(self):
+        b = ([(T, "t1")], [(T + 30, "cy")])
+        c = ([(T, "t1")], [(T + 10, "cx")])
+        self.assertEqual(ties.tie({"b": b, "c": c}, self.R), {"t1": [self.X]})
+
+    def test_turns_and_events_may_arrive_in_any_order(self):
+        s = {"s": ([(T + 11, "t3"), (T, "t1"), (T + 10, "t2")], [(T + 30, "cy"), (T + 10, "cx")])}
+        self.assertEqual(ties.tie(s, self.R), {"t1": [self.X], "t2": [self.X], "t3": [self.Y]})
+
+    def test_events_that_tie_in_time_are_taken_in_call_id_order(self):
+        both = {"c1": [self.X], "c2": [self.Y]}
+        s = {"s": ([(T, "t1")], [(T + 10, "c2"), (T + 10, "c1")])}
+        self.assertEqual(ties.tie(s, both), {"t1": [self.X]})
+
+
+if __name__ == "__main__":
+    unittest.main()

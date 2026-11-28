@@ -658,6 +658,29 @@ class TestCounters(unittest.TestCase):
         self.assertEqual(tu.day("9999-12-31T23:30:00-02:00"), "9999-12-31")
         self.assertEqual(tu.day("0001-01-01T00:30:00+02:00"), "0001-01-01")
 
+    def test_split_shares_out_every_token(self):
+        parts = tu.split({"input": 10, "output": 1, "cache_read": 0, "cache_write": 5, "write_5m": 2}, 3)
+        self.assertEqual([p["input"] for p in parts], [4, 3, 3])
+        self.assertEqual([p["output"] for p in parts], [1, 0, 0])
+        self.assertEqual([p["write_5m"] for p in parts], [1, 1, 0])
+
+    def test_split_keeps_every_key_and_sums_to_the_whole(self):
+        counts = {"input": 7, "output": 100, "cache_read": 3, "cache_write": 0}
+        for n in (1, 2, 5):
+            with self.subTest(n=n):
+                parts = tu.split(counts, n)
+                self.assertEqual(len(parts), n)
+                for key, value in counts.items():
+                    self.assertEqual(sum(p[key] for p in parts), value)
+                self.assertTrue(all(set(p) == set(counts) for p in parts))
+
+    def test_epoch_reads_utc_and_offset_stamps(self):
+        self.assertEqual(tu.epoch("2026-11-20T12:00:00.000Z"), 1795176000.0)
+        self.assertEqual(tu.epoch("2026-11-20T13:00:00+01:00"), 1795176000.0)
+        self.assertEqual(tu.epoch("2026-11-20T12:00:00"), 1795176000.0)
+        for bad in (None, 5, "", "yesterday"):
+            self.assertIsNone(tu.epoch(bad))
+
     def test_a_model_that_is_not_a_name_is_recorded_as_unknown(self):
         days = {}
         for model in (["gpt-5.5"], {"name": "gpt-5.5"}, 5, ""):
