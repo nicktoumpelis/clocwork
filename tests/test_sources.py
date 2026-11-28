@@ -2,12 +2,14 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from clocwork import agents, paths
 from clocwork import sources as src
 from clocwork import tokens as tu
 from clocwork.sources import claude_code as cc
 from clocwork.sources import codex, copilot, gemini, kilo
+from tests import repo_fixture as fx
 
 
 # A turn() argument left out, as against one passed as None: the first writes
@@ -48,6 +50,66 @@ def write_transcripts(directory, files):
     for name, lines in files.items():
         with open(os.path.join(directory, name), "w") as f:
             f.write("\n".join(lines) + "\n")
+
+
+def commit_call(call_id, date, time, command, msg_id=None, **turn_fields):
+    """An assistant record that issues a Bash tool call; it is a turn too."""
+    rec = json.loads(turn(msg_id or call_id + "-msg", date, time=time, **turn_fields))
+    rec["message"]["content"] = [{"type": "tool_use", "id": call_id, "name": "Bash",
+                                  "input": {"command": command}}]
+    return json.dumps(rec)
+
+
+def call_result(call_id, date, time):
+    """The user record that carries a tool call's result."""
+    return json.dumps({"type": "user", "timestamp": date + "T" + time + ".000Z", "uuid": call_id + "-result",
+                       "message": {"role": "user", "content": [
+                           {"type": "tool_result", "tool_use_id": call_id, "content": ""}]}})
+
+
+# The day the tie tests work on, and the turns they write unless they say.
+TIE_DAY = "2026-11-20"
+TIE_TURN = {"model": "claude-sonnet-5-5", "effort": "high"}
+
+
+def tie_turn(msg_id, time, date=TIE_DAY, **fields):
+    return turn(msg_id, date, time=time, **{**TIE_TURN, **fields})
+
+
+def tie_call(call_id, time, command, date=TIE_DAY, **fields):
+    return commit_call(call_id, date, time, command, **{**TIE_TURN, **fields})
+
+
+def make_repo(repo):
+    os.makedirs(repo, exist_ok=True)
+    fx._git(repo, "init", "-q", "-b", "main")
+    return repo
+
+
+def make_commit(repo, subject, stamp):
+    """Commit a file of its own in `repo`, authored and committed at `stamp`
+    (ISO 8601), and return the commit's full hash."""
+    name = "f%d.txt" % len(os.listdir(repo))
+    with open(os.path.join(repo, name), "w") as f:
+        f.write(subject + "\n")
+    fx._git(repo, "add", name)
+    fx._git(repo, "commit", "-q", "-m", subject, date=stamp)
+    return fx._git(repo, "rev-parse", "HEAD")
+
+
+def quiet_commit_session(repo, directory, first=None):
+    """The plainest tie: "Add parser" is committed quietly at 12:10:00 by a
+    call that ran from 12:09:58 to 12:10:01, after two turns and before one
+    more. Returns the commit's hash. `first` replaces the first turn."""
+    h = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+    write_transcripts(directory, {"s1.jsonl": [
+        first or tie_turn("msg_t1", "12:00:00"),
+        tie_turn("msg_t2", "12:05:00"),
+        tie_call("toolu_c1", "12:09:58", 'git commit -q -m "Add parser"'),
+        call_result("toolu_c1", TIE_DAY, "12:10:01"),
+        tie_turn("msg_t4", "12:20:00"),
+    ]})
+    return h
 
 
 class TestRegistry(unittest.TestCase):
@@ -385,6 +447,277 @@ class TestClaudeCodeScan(unittest.TestCase):
             finally:
                 cc.transcripts = real
         self.assertEqual((result.skipped, result.days["2026-08-06"]["turns"]), (1, 1))
+
+
+TOKENS = 1111       # what every tie_turn and tie_call uses: input 1, output 10, cache read 1000, write 100
+
+
+def anonymous(record):
+    """A turn as Claude Code might write it with no message id, request id or uuid."""
+    rec = json.loads(record)
+    del rec["uuid"], rec["message"]["id"]
+    return json.dumps(rec)
+
+
+# Each scenario writes a repository's commits and a project directory's
+# transcripts, and returns the hashes the test asserts on.
+def quiet(repo, d):
+    return {"H": quiet_commit_session(repo, d)}
+
+
+def lifetimes(repo, d):
+    return {"H": quiet_commit_session(repo, d, first=tie_turn(
+        "msg_t1", "12:00:00", model="claude-opus-5-5", effort="xhigh",
+        cache_creation={"ephemeral_5m_input_tokens": 40, "ephemeral_1h_input_tokens": 60}))}
+
+
+def rewritten(repo, d):
+    quiet_commit_session(repo, d)
+    fx._git(repo, "commit", "-q", "--amend", "--no-edit", date=TIE_DAY + "T12:40:00+00:00")
+    return {"H": fx._git(repo, "rev-parse", "HEAD")}
+
+
+def failed_first(repo, d):
+    h = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+    write_transcripts(d, {"s1.jsonl": [
+        tie_turn("msg_t1", "12:00:00"),
+        tie_call("toolu_c0", "12:02:00", 'git commit -q -m "Add parser"'),
+        call_result("toolu_c0", TIE_DAY, "12:02:05"),
+        tie_turn("msg_t2", "12:05:00"),
+        tie_call("toolu_c1", "12:09:58", 'git commit -q -m "Add parser"'),
+        call_result("toolu_c1", TIE_DAY, "12:10:01"),
+    ]})
+    return {"H": h}
+
+
+def no_result(repo, d):
+    h = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+    write_transcripts(d, {"s1.jsonl": [
+        tie_turn("msg_t1", "12:00:00"),
+        tie_turn("msg_t2", "12:05:00"),
+        tie_call("toolu_c1", "12:09:58", 'git commit -q -m "Add parser"'),
+        tie_turn("msg_t4", "12:20:00"),
+    ]})
+    return {"H": h}
+
+
+def day_before(repo, d):
+    h = make_commit(repo, "Add parser", "2026-11-21T00:10:00+00:00")
+    write_transcripts(d, {"s1.jsonl": [
+        tie_turn("msg_t1", "23:50:00"),
+        tie_turn("msg_t2", "00:05:00", date="2026-11-21"),
+        tie_call("toolu_c1", "00:09:58", 'git commit -q -m "Add parser"', date="2026-11-21"),
+        call_result("toolu_c1", "2026-11-21", "00:10:01"),
+    ]})
+    return {"H": h}
+
+
+def sub_agent(repo, d):
+    h = quiet_commit_session(repo, d)
+    write_transcripts(os.path.join(d, "s1", "subagents"), {"agent-a.jsonl": [
+        tie_turn("msg_u1", "12:03:00", model="claude-haiku-5-5", effort=ABSENT)]})
+    return {"H": h}
+
+
+def two_sessions(repo, d):
+    # The other session's turns fall between this one's, so only the
+    # sessions tell them apart.
+    h = quiet_commit_session(repo, d)
+    write_transcripts(d, {"s2.jsonl": [tie_turn("msg_s2a", "12:01:00"), tie_turn("msg_s2b", "12:06:00")]})
+    return {"H": h}
+
+
+def resumed(repo, d, names=("a", "b")):
+    hx = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+    hy = make_commit(repo, "Fix lexer", TIE_DAY + "T12:30:00+00:00")
+    first = [
+        tie_turn("msg_t1", "12:00:00"),
+        tie_call("toolu_c1", "12:09:58", 'git commit -q -m "Add parser"'),
+        call_result("toolu_c1", TIE_DAY, "12:10:01"),
+        tie_turn("msg_t2", "12:11:00"),
+    ]
+    write_transcripts(d, {names[0] + ".jsonl": first, names[1] + ".jsonl": first + [
+        tie_turn("msg_t3", "12:20:00"),
+        tie_call("toolu_c2", "12:29:58", 'git commit -q -m "Fix lexer"'),
+        call_result("toolu_c2", TIE_DAY, "12:30:01"),
+    ]})
+    return {"HX": hx, "HY": hy}
+
+
+def resumed_read_first(repo, d):
+    return resumed(repo, d, names=("b", "a"))
+
+
+def several(repo, d):
+    hx = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+    hy = make_commit(repo, "Fix lexer", TIE_DAY + "T12:10:00+00:00")
+    write_transcripts(d, {"s1.jsonl": [
+        tie_turn("msg_t1", "12:00:00"),
+        tie_turn("msg_t2", "12:05:00"),
+        tie_call("toolu_c1", "12:09:58", 'git commit -q -m "Add parser" && git commit -q -m "Fix lexer"'),
+        call_result("toolu_c1", TIE_DAY, "12:10:01"),
+    ]})
+    return {"HX": hx, "HY": hy}
+
+
+def no_ids(repo, d):
+    h = make_commit(repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+    write_transcripts(d, {
+        "s1.jsonl": [anonymous(tie_turn("x", "12:00:00")),
+                     tie_call("toolu_c1", "12:09:58", 'git commit -q -m "Add parser"'),
+                     call_result("toolu_c1", TIE_DAY, "12:10:01")],
+        "s2.jsonl": [anonymous(tie_turn("y", "12:01:00"))],
+    })
+    return {"H": h}
+
+
+class TestClaudeCodeTies(unittest.TestCase):
+    """A commit made in a session carries, in the archive, the tokens of the
+    session's turns that led to it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.repo = make_repo(os.path.join(self.tmp, "MyApp"))
+        self.d = os.path.join(self.tmp, "projects", "MyApp")
+
+    def scan(self, scenario):
+        """The scenario's hashes and the days a scan of it finds."""
+        hashes = scenario(self.repo, self.d)
+        return hashes, cc.scan_directories([self.d], repo=self.repo).days
+
+    def test_a_quiet_commit_takes_the_turns_since_the_last_one(self):
+        hashes, days = self.scan(quiet)
+        day = days[TIE_DAY]
+        entry = day["commits"][hashes["H"]]
+        self.assertEqual(entry["at"], 1795176600)
+        self.assertEqual(tu.source_total(entry), 3 * TOKENS)            # t1, t2 and the turn that issued the call
+        self.assertEqual(tu.source_total(day), 4 * TOKENS)              # t4 is counted and tied to nothing
+        self.assertEqual(list(entry["models"]["claude-sonnet-5-5"]), ["high"])
+        self.assertEqual(list(day["commits"]), [hashes["H"]])
+
+    def test_tied_tokens_keep_their_own_model_effort_and_lifetimes(self):
+        hashes, days = self.scan(lifetimes)
+        b = days[TIE_DAY]["commits"][hashes["H"]]["models"]["claude-opus-5-5"]["xhigh"]
+        self.assertEqual((b["cache_write"], b["write_5m"], b["write_1h"]), (100, 40, 60))
+        self.assertNotIn("turns", b)
+
+    def test_the_tie_holds_after_the_commit_is_rewritten(self):
+        hashes, days = self.scan(rewritten)
+        self.assertEqual(list(days[TIE_DAY]["commits"]), [hashes["H"]])
+        self.assertEqual(tu.source_total(days[TIE_DAY]["commits"][hashes["H"]]), 3 * TOKENS)
+
+    def test_a_failed_commit_carries_its_turns_to_the_one_that_worked(self):
+        hashes, days = self.scan(failed_first)
+        day = days[TIE_DAY]
+        self.assertEqual(list(day["commits"]), [hashes["H"]])
+        self.assertEqual(tu.source_total(day["commits"][hashes["H"]]), tu.source_total(day))
+        self.assertEqual(tu.source_total(day), 4 * TOKENS)
+
+    def test_a_call_with_no_result_is_not_a_commit(self):
+        _hashes, days = self.scan(no_result)
+        day = days[TIE_DAY]
+        self.assertNotIn("commits", day)
+        self.assertEqual(tu.source_total(day), 4 * TOKENS)
+
+    def test_work_begun_the_day_before_is_filed_under_both_days(self):
+        hashes, days = self.scan(day_before)
+        self.assertEqual(tu.source_total(days["2026-11-20"]["commits"][hashes["H"]]), TOKENS)
+        self.assertEqual(tu.source_total(days["2026-11-21"]["commits"][hashes["H"]]), 2 * TOKENS)
+
+    def test_a_sub_agents_turns_join_its_sessions_timeline(self):
+        hashes, days = self.scan(sub_agent)
+        entry = days[TIE_DAY]["commits"][hashes["H"]]
+        self.assertIn("unrecorded", entry["models"]["claude-haiku-5-5"])
+        self.assertEqual(tu.source_total(entry), 4 * TOKENS)
+
+    def test_a_session_that_never_commits_ties_nothing(self):
+        hashes, days = self.scan(two_sessions)
+        day = days[TIE_DAY]
+        self.assertEqual(tu.source_total(day) - tu.source_total(day["commits"][hashes["H"]]), 3 * TOKENS)
+
+    def test_a_resumed_session_ties_the_tail_it_replays(self):
+        for scenario in (resumed, resumed_read_first):
+            with self.subTest(read_first=scenario.__name__):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo, d = make_repo(os.path.join(tmp, "MyApp")), os.path.join(tmp, "projects")
+                    hashes = scenario(repo, d)
+                    day = cc.scan_directories([d], repo=repo).days[TIE_DAY]
+                self.assertEqual(tu.source_total(day["commits"][hashes["HX"]]), 2 * TOKENS)   # t1, c1's turn
+                self.assertEqual(tu.source_total(day["commits"][hashes["HY"]]), 3 * TOKENS)   # t2, t3, c2's turn
+                self.assertEqual(tu.source_total(day), 5 * TOKENS)                            # replays once
+
+    def test_several_commits_from_one_command_share_its_tokens(self):
+        # Each turn is split on its own (556 + 555), the odd token going to
+        # the earlier commit by (author time, hash).
+        hashes, days = self.scan(several)
+        tied = days[TIE_DAY]["commits"]
+        self.assertEqual(sorted(tied), sorted(hashes.values()))
+        self.assertEqual(tu.source_total(tied[min(hashes.values())]), 1668)
+        self.assertEqual(tu.source_total(tied[max(hashes.values())]), 1665)
+        self.assertEqual(sum(tu.source_total(e) for e in tied.values()), 3 * TOKENS)
+
+    def test_a_turn_with_no_id_is_tied_in_its_own_session_only(self):
+        hashes, days = self.scan(no_ids)
+        day = days[TIE_DAY]
+        self.assertEqual(day["turns"], 3)
+        self.assertEqual(tu.source_total(day["commits"][hashes["H"]]), 2 * TOKENS)
+
+    def test_a_commit_call_outside_its_folder_s_days_is_not_an_event(self):
+        # The turns before midnight are the folder's; the call after it is not.
+        day_before(self.repo, self.d)
+        open_days = cc.scan_directories([self.d], repo=self.repo).days
+        self.assertIn("commits", open_days["2026-11-20"])
+        days = cc.scan_directories([(self.d, None, "2026-11-20")], repo=self.repo).days
+        self.assertEqual(list(days), ["2026-11-20"])
+        self.assertNotIn("commits", days["2026-11-20"])
+
+    def test_no_repository_means_the_same_totals_and_no_ties(self):
+        resumed(self.repo, self.d)
+        write_transcripts(os.path.join(self.d, "b", "subagents"), {"agent-a.jsonl": [
+            tie_turn("msg_u1", "12:15:00", model="claude-haiku-5-5")]})
+        with_repo = cc.scan_directories([self.d], repo=self.repo).days
+        self.assertTrue(any("commits" in v for v in with_repo.values()))
+        for other in (None, tempfile.mkdtemp(dir=self.tmp), os.path.join(self.d, "absent")):
+            with self.subTest(repo=other):
+                days = cc.scan_directories([self.d], repo=other).days
+                self.assertEqual({k: (v["turns"], v["models"]) for k, v in days.items()},
+                                 {k: (v["turns"], v["models"]) for k, v in with_repo.items()})
+                self.assertFalse(any("commits" in v for v in days.values()))
+
+    def test_no_commit_call_means_git_is_never_asked(self):
+        write_transcripts(self.d, {"s1.jsonl": [tie_turn("msg_t1", "12:00:00"), tie_turn("msg_t2", "12:05:00")]})
+        with mock.patch("clocwork.ties.repo_commits") as asked:
+            cc.scan_directories([self.d], repo=self.repo)
+        asked.assert_not_called()
+
+    def test_git_is_asked_once_from_the_day_before_the_first_commit_call(self):
+        day_before(self.repo, self.d)
+        write_transcripts(self.d, {"s2.jsonl": [
+            tie_call("toolu_c9", "09:00:00", 'git commit -q -m "Later"', date="2026-11-23"),
+            call_result("toolu_c9", "2026-11-23", "09:00:01")]})
+        with mock.patch("clocwork.ties.repo_commits", return_value=[]) as asked:
+            cc.scan_directories([self.d], repo=self.repo)
+        asked.assert_called_once_with(self.repo, since="2026-11-20")
+
+    def test_tied_tokens_never_exceed_the_record(self):
+        for scenario in (quiet, lifetimes, rewritten, failed_first, day_before, sub_agent, two_sessions,
+                         resumed, resumed_read_first, several, no_ids):
+            with self.subTest(scenario=scenario.__name__):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo, d = make_repo(os.path.join(tmp, "MyApp")), os.path.join(tmp, "projects")
+                    scenario(repo, d)
+                    days = cc.scan_directories([d], repo=repo).days
+                self.assertTrue(any(day.get("commits") for day in days.values()))
+                for day in days.values():
+                    tied = {}
+                    for entry in day.get("commits", {}).values():
+                        for model, effort, bucket in tu.buckets(entry):
+                            for k in tu.COUNTERS + tu.WRITES:
+                                tied[model, effort, k] = tied.get((model, effort, k), 0) + bucket.get(k, 0)
+                    for (model, effort, k), n in tied.items():
+                        self.assertLessEqual(n, day["models"][model][effort].get(k, 0), (model, effort, k))
 
 
 if __name__ == "__main__":

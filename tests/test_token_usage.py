@@ -10,7 +10,7 @@ from clocwork import paths
 from clocwork import sources as src
 from clocwork import tokens as tu
 from clocwork import ui
-from tests.test_sources import turn, write_transcripts
+from tests.test_sources import TIE_DAY, make_repo, quiet_commit_session, turn, write_transcripts
 from tests.ui_recorder import Recorder
 
 
@@ -212,6 +212,23 @@ class TestArchiveRoundTrip(unittest.TestCase):
             days = tu.archive(repo, path, src.SOURCES, homes=claude_only(projects), report=ui.Reporter())
             self.assertEqual(sorted(days), ["2026-07-01", "2026-08-06"])
             self.assertEqual(tu.load(path), days)
+
+    def test_the_archive_ties_a_commit_and_keeps_nothing_but_its_hash_and_time(self):
+        # Counts, models, efforts, hashes and author times only: no subject,
+        # path, session id or tool-call id reaches the file.
+        with tempfile.TemporaryDirectory() as d:
+            projects = os.path.join(d, "projects")
+            repo = make_repo(os.path.join(d, "MyApp"))
+            directory = os.path.join(projects, paths.claude_project_dir(repo))
+            h = quiet_commit_session(repo, directory)
+            path = os.path.join(d, "token_usage.json")
+            tu.archive(repo, path, [src.by_key("claude-code")], homes=claude_only(projects), report=ui.Reporter())
+            with open(path) as f:
+                written = f.read()
+        self.assertIn(h, json.loads(written)["days"][TIE_DAY]["claude-code"]["commits"])
+        for private in ("Add parser", directory, projects, repo, "s1", "toolu_c1", "msg_t1"):
+            with self.subTest(private=private):
+                self.assertNotIn(private, written)
 
     def test_archive_without_transcripts_leaves_the_file_untouched(self):
         with tempfile.TemporaryDirectory() as d:
