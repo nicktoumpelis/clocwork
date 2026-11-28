@@ -209,6 +209,17 @@ def source_total(entry):
     return sum(bucket_total(bucket) for _, _, bucket in buckets(entry))
 
 
+def tied_total(entry):
+    """Every token one source's record for one day ties to a commit: the four
+    counters over every bucket of every entry in its "commits", 0 when it has
+    none. Not part of source_total: the record's own buckets hold these tokens
+    already."""
+    return sum(bucket_total(bucket)
+               for tie in entry.get("commits", {}).values()
+               for efforts in tie["models"].values()
+               for bucket in efforts.values())
+
+
 def day_total(day):
     """Every token recorded for one day, across sources, models and counters."""
     return sum(source_total(entry) for entry in day.values())
@@ -216,7 +227,7 @@ def day_total(day):
 
 def merge(archive, scanned):
     """Combine an archive with a fresh scan, keeping for each (date, source)
-    the record with the larger total, the scan's on a tie.
+    one of the two records.
 
     A record's measurable total grows while work continues and shrinks once
     its logs pass out of the agent's retention window, so neither policy is
@@ -226,18 +237,32 @@ def merge(archive, scanned):
     per source because agents' logs expire independently: one day can hold a
     shrinking Claude Code record beside a growing Codex one.
 
-    A tie goes to the scan: an archived record converted from version 2 holds
-    everything as UNRECORDED, and a scan that finds the same total may say
-    which effort each token was spent at. The winning record brings its own
-    commits.
+    A scan with a larger total always replaces the archived record: tokens
+    come first. On an equal total the scan replaces it only if it ties at
+    least as many tokens to commits (tied_total) as the archived record does,
+    and otherwise the archived record stays whole. A tie goes to the scan so
+    that a record converted from version 2, which holds everything as
+    UNRECORDED, can be replaced by a scan that says which effort each token
+    was spent at, and so that a rebase, which re-keys the same ties under new
+    hashes, leaves the scan's live keys. A scan made while git cannot answer,
+    or after a branch's commits have left every ref, sees the same turns and
+    no ties, and would otherwise erase ties the archive is the only home of.
+    The winning record brings its own commits.
     """
     merged = {date: dict(day) for date, day in archive.items()}
     for date, day in scanned.items():
         target = merged.setdefault(date, {})
         for source, entry in day.items():
-            if source not in target or source_total(entry) >= source_total(target[source]):
+            if source not in target or _replaces(entry, target[source]):
                 target[source] = entry
     return merged
+
+
+def _replaces(scan, archived):
+    """Whether a scan's record takes the place of the archived one: see merge."""
+    if source_total(scan) != source_total(archived):
+        return source_total(scan) > source_total(archived)
+    return tied_total(scan) >= tied_total(archived)
 
 
 def convert(version, days):

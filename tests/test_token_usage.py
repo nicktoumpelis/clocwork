@@ -41,6 +41,16 @@ def unwritable(output):
     return day
 
 
+def tied(output, *ties):
+    """One source's record of `output` tokens, with an entry in its commits for
+    each (hash, tokens) of `ties`."""
+    days = {}
+    tu.record(days, "d", "m", tu.additive(output=output), effort="high")
+    for commit, tokens in ties:
+        tu.record_commit(days, "d", commit, 1, "m", tu.additive(output=tokens), effort="high")
+    return days["d"]
+
+
 def claude_only(projects):
     """Homes that point Claude Code at `projects` and every other agent at
     nothing, so the machine's own logs never reach a test."""
@@ -129,6 +139,45 @@ class TestMerge(unittest.TestCase):
         smaller = {"d": {"claude-code": entry(1)}}
         self.assertIn("commits", tu.merge(kept, smaller)["d"]["claude-code"])
         self.assertNotIn("commits", tu.merge(smaller, {"d": {"claude-code": entry(10)}})["d"]["claude-code"])
+
+    def merged_record(self, archived, scanned):
+        return tu.merge({"d": {"claude-code": archived}}, {"d": {"claude-code": scanned}})["d"]["claude-code"]
+
+    def test_an_equal_scan_with_no_ties_leaves_the_archived_ties_whole(self):
+        # git could not answer this run, or the branch's commits have left every
+        # ref: the scan sees the same turns and no ties, and the archive is the
+        # only home of the ties it has.
+        archived = tied(10, ("a" * 40, 10))
+        winner = self.merged_record(archived, tied(10))
+        self.assertEqual(winner, archived)
+        self.assertEqual(list(winner["commits"]), ["a" * 40])
+
+    def test_an_equal_scan_that_re_keyed_the_ties_replaces_the_archived_record(self):
+        # A rebase gave the same commits new hashes: the same tied tokens, so the scan's keys are the live ones.
+        winner = self.merged_record(tied(10, ("a" * 40, 10)), tied(10, ("b" * 40, 10)))
+        self.assertEqual(list(winner["commits"]), ["b" * 40])
+
+    def test_an_equal_scan_that_ties_more_replaces_the_archived_record(self):
+        winner = self.merged_record(tied(10, ("a" * 40, 4)), tied(10, ("b" * 40, 7)))
+        self.assertEqual(list(winner["commits"]), ["b" * 40])
+
+    def test_an_equal_scan_that_ties_less_leaves_the_archived_record(self):
+        archived = tied(10, ("a" * 40, 7))
+        self.assertEqual(self.merged_record(archived, tied(10, ("b" * 40, 4))), archived)
+
+    def test_ties_are_summed_over_every_commit_before_they_are_compared(self):
+        winner = self.merged_record(tied(10, ("a" * 40, 7)), tied(10, ("b" * 40, 4), ("c" * 40, 4)))
+        self.assertEqual(sorted(winner["commits"]), ["b" * 40, "c" * 40])
+
+    def test_a_larger_scan_replaces_the_record_whatever_it_ties(self):
+        # Tokens are never lost for the sake of ties: the larger total comes first.
+        winner = self.merged_record(tied(10, ("a" * 40, 10)), tied(11))
+        self.assertEqual(tu.source_total(winner), 11)
+        self.assertNotIn("commits", winner)
+
+    def test_a_source_the_archive_lacks_is_added_with_its_ties(self):
+        merged = tu.merge({}, {"d": {"claude-code": tied(10, ("a" * 40, 10))}})
+        self.assertEqual(list(merged["d"]["claude-code"]["commits"]), ["a" * 40])
 
 
 class TestArchiveRoundTrip(unittest.TestCase):
@@ -526,6 +575,18 @@ class TestCommits(unittest.TestCase):
         before = (days["d"]["turns"], tu.source_total(days["d"]), tu.model_counts(days["d"]))
         tu.record_commit(days, "d", "a" * 40, 1, "m", C, effort="high")
         self.assertEqual((days["d"]["turns"], tu.source_total(days["d"]), tu.model_counts(days["d"])), before)
+
+    def test_tied_tokens_are_the_four_counters_over_every_bucket_of_every_commit(self):
+        days = {}
+        tu.record(days, "d", "m", C)
+        tu.record_commit(days, "d", "a" * 40, 1, "m", dict(C, write_5m=4), effort="high")
+        tu.record_commit(days, "d", "a" * 40, 1, "m", C, effort="low")
+        tu.record_commit(days, "d", "b" * 40, 2, "n", C)
+        self.assertEqual(tu.tied_total(days["d"]), 30)          # not the lifetimes, not the record's own 10
+
+    def test_a_record_with_no_commits_ties_nothing(self):
+        self.assertEqual(tu.tied_total(entry(5)), 0)
+        self.assertEqual(tu.tied_total({"turns": 0, "models": {}, "commits": {}}), 0)
 
     def test_a_commit_needs_the_day_its_turn_was_recorded_on(self):
         with self.assertRaises(KeyError):
