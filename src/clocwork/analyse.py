@@ -420,10 +420,13 @@ def price_id(model):
     rule accepts), as does Vertex's '@version'. A Claude id written with a dotted
     version ('claude-opus-4.1', as OpenRouter does) takes the hyphens of
     Anthropic's own. The 1M context alias ('claude-opus-4-6[1m]') goes: the
-    pricing page lists no separate long-context rate for Claude 4.6 and
-    later, the models the window comes with. A router's ':free' or
-    ':thinking' suffix stays: it names another price, so the id stays
-    unpriced, as does any other bracketed suffix.
+    pricing page lists no separate rate for the window on the Claude 4.6 and
+    later models it comes with at standard pricing, Haiku 5.5 apart. That
+    model's own tier for prompts over 100,000 tokens is priced by prompt
+    length, not by alias, and is not applied either (see the price table's
+    comment). A router's ':free' or ':thinking' suffix stays: it names
+    another price, so the id stays unpriced, as does any other bracketed
+    suffix.
     """
     bare = BEDROCK_PREFIX.sub("", CONTEXT_ALIAS.sub("", model.rsplit("/", 1)[-1].split("@", 1)[0]))
     return bare.replace(".", "-") if bare.startswith("claude-") else bare

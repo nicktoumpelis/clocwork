@@ -9,23 +9,27 @@ All notable changes to clocwork are recorded here. The format follows
 ### Added
 
 - The token archive records the effort each turn ran at. It is version 3
-  now: per day, agent, model and effort, each bucket holding the four
-  counters, its turns and, where the log gives them, the cache writes split
-  by how long the cache keeps them (`write_5m`, `write_1h`). Only Claude
-  Code's transcripts record either today; every other agent's tokens are
-  filed under the effort `unrecorded`. A version 1 or 2 archive is read and
-  converted without changing a count, and the first save over it keeps the
-  old file once beside it, as `token_usage.v1.json` or
-  `token_usage.v2.json`. A save that would lower any agent's total for any
-  day is refused with an error and writes nothing. An older clocwork refuses
-  a version 3 archive with an error, as it does any version it does not
-  know, so a workspace shared with one needs it upgraded.
+  now: per day, agent, model and effort. A bucket holds the four counters
+  and may also hold its turns, and the cache writes split by how long the
+  cache keeps them (`write_5m`, `write_1h`) where the log gives them. Only
+  Claude Code's transcripts record either the effort or that split today;
+  every other agent's tokens are filed under the effort `unrecorded`. A
+  version 1 or 2 archive is read and converted without changing a count,
+  and the first save over it keeps the old file once beside it, as
+  `token_usage.v1.json` or `token_usage.v2.json`. A save that would lower
+  any agent's total for any day is refused with an error and writes
+  nothing. An older clocwork refuses a version 3 archive with an error, as
+  it does any version it does not know, so a workspace shared with one needs
+  it upgraded.
 
 - Claude Code's tokens are tied to the commits they led to. A commit made in
   a session is found by its author time, which survives an amend or a
-  rebase, and the tokens of the turns that led to it are archived in that
-  day's record, under `commits`. Nothing reads them yet, so no figure on the
-  page changes; they are archived now because transcripts expire.
+  rebase, and the tokens of the turns that led to it are archived under
+  `commits`, in the record of each turn's own UTC day. The analysis, the
+  page and the commit table do not read them yet, so no figure on the page
+  changes, and only the rule that decides whether a scan replaces an
+  archived record compares them; they are archived now because transcripts
+  expire.
 
 - A `run` that replaces an output written under older token rules prints a
   token review once, after its summary: the archive it read, how much of it

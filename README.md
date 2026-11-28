@@ -177,7 +177,7 @@ foo-stats/
   clocwork.json           which repository this workspace belongs to, and where its sessions ran
   clocwork.toml           optional configuration (see below)
   token_usage.json        the token archive, per day, agent, model and effort; cannot be regenerated
-  token_usage.v2.json     the archive as it was before the version 3 conversion, kept once
+  token_usage.v<N>.json   the archive as it was before the first save that converted it, N being its version; kept once, and there only after a conversion
   full_commit_data.json   the analysis, with the clocwork build that made it
   index.html              the dashboard
   commit_bodies.js        full commit messages, loaded when a row is expanded
@@ -482,11 +482,13 @@ the transcript holds the moments just before and after it. clocwork finds
 the commit made in that interval by its author time, and by its subject
 where the interval holds several, and archives the tokens of the session's
 turns that led to it: each turn goes to the commit its session made next,
-shared equally when one call made several. They are kept in that day's Claude
-Code record, under `commits`, as a view of tokens the record already counts,
-so no total changes. Nothing reads them yet: the page and the commit table
-still split a day's tokens by lines changed, as above. They are archived now
-because transcripts expire.
+shared equally when one call made several. They are kept under `commits`, in
+the Claude Code record of each turn's own UTC day, as a view of tokens the
+record already counts, so no total changes. The analysis, the page and the
+commit table do not read them yet: they still split a day's tokens by lines
+changed, as above. Only the rule that decides whether a scan replaces an
+archived record compares them (under "What is kept", above). They are
+archived now because transcripts expire.
 
 **Commits.** Claude Code's tokens land on the commits whose trailers credit
 Claude. Any Claude model is recognised, and a trailer naming none reads as
