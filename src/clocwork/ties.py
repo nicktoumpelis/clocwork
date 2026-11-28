@@ -40,9 +40,11 @@ def is_commit(command):
 def repo_commits(repo, since=None):
     """Every non-merge commit of every ref of the repository, as Commits by
     author time, or [] when git cannot run, the path is not a repository or
-    git fails. `since` ('YYYY-MM-DD') bounds the log; git reads it against the
-    commit time, which is never earlier than the author time of a rewritten
-    commit, so the bound can only keep a commit too many, never drop one."""
+    git fails. `since` ('YYYY-MM-DD') bounds the log, and git reads it against
+    the committer time, not the author time. A rewritten commit's committer
+    time is normally later than its author time, so the bound errs towards
+    keeping more. A commit whose committer time is earlier than the bound
+    (clock skew, an explicit committer date) is missed, and so is not tied."""
     command = ["git", "-C", repo, "log", "--all", "--no-merges", "--format=%H%x09%at%x09%s"]
     if since:
         command.append("--since=%sT00:00:00Z" % since)
