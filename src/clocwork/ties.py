@@ -55,7 +55,9 @@ def repo_commits(repo, since=None):
     if run.returncode != 0:
         return []
     commits = []
-    for line in run.stdout.splitlines():
+    # Only a newline ends a line: str.splitlines() also breaks at U+2028, a form
+    # feed and others, which a commit subject may hold.
+    for line in run.stdout.split("\n"):
         # A subject may hold a tab, so only the first two separate fields.
         fields = line.split("\t", 2)
         try:

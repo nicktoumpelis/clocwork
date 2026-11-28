@@ -66,6 +66,17 @@ class TestRepoCommits(unittest.TestCase):
         commit(self.repo, "a.py", "Add\tparser", T)
         self.assertEqual([c.subject for c in ties.repo_commits(self.repo)], ["Add\tparser"])
 
+    def test_a_subject_with_a_line_separator_other_than_newline_is_kept_whole(self):
+        # str.splitlines() would break these into several lines; git does not.
+        for name, separator in (("U+2028", "\u2028"), ("form feed", "\x0c"), ("U+0085", "\x85"),
+                                ("vertical tab", "\x0b")):
+            with self.subTest(separator=name):
+                with tempfile.TemporaryDirectory() as d:
+                    fx._git(d, "init", "-q", "-b", "main")
+                    subject = "Add parser and%slexer" % separator
+                    commit(d, "a.py", subject, T)
+                    self.assertEqual([c.subject for c in ties.repo_commits(d)], [subject])
+
     def test_a_path_that_is_not_a_repository_has_no_commits(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(ties.repo_commits(d), [])
@@ -97,8 +108,8 @@ class TestResolve(unittest.TestCase):
 
     def test_the_bracket_has_two_seconds_of_slack_and_no_more(self):
         for start, end, found in ((T + 1, T + 2, True), (T + 2, T + 5, True), (T + 3, T + 5, False),
-                                  (T - 9, T - 3, False)):
-            with self.subTest(start=start):
+                                  (T - 9, T - 2, True), (T - 9, T - 3, False)):
+            with self.subTest(start=start, end=end):
                 self.assertEqual(bool(ties.resolve({"c1": (start, end, "git commit -q")}, [self.A])), found)
 
     def test_two_sessions_committing_in_the_same_second_are_told_apart_by_subject(self):
