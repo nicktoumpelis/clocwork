@@ -31,7 +31,9 @@ WRITES = ("write_5m", "write_1h")
 UNRECORDED = "unrecorded"
 
 # days: {date: {"turns", "models": {model: {effort: bucket}}}}, where a bucket
-# holds the four COUNTERS, its "turns" and, where known, the WRITES;
+# holds the four COUNTERS, its "turns" and, where known, the WRITES; a record
+# whose usage is tied to commits also holds "commits": {hash: {"at", "models":
+# {model: {effort: bucket}}}}, whose buckets have no "turns";
 # malformed: lines that did not parse;
 # skipped: files that could not be read at all; held: sessions a source
 # chose not to archive this run, so that the archive keeps what it has.
@@ -39,7 +41,7 @@ ScanResult = namedtuple("ScanResult", "days malformed skipped held", defaults=(0
 
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
-VERSION = 2
+VERSION = 3
 # Version 1 archives predate sources and hold Claude Code transcripts only.
 LEGACY_SOURCE = "claude-code"
 
@@ -118,19 +120,22 @@ def _new_day():
     return {"turns": 0, "models": {}}
 
 
-def _bucket_of(day, model, effort):
-    """The bucket of one day's record for a model at an effort, made when it
-    is not there yet. A model or effort that is not a name has a bucket of its
-    own ("unknown", UNRECORDED) rather than none, so its tokens are kept."""
+def _bucket_of(day, model, effort, turns=True):
+    """The bucket of a record (or of one commit within it) for a model at an
+    effort, made when it is not there yet; a commit's buckets count no turns.
+    A model or effort that is not a name has a bucket of its own ("unknown",
+    UNRECORDED) rather than none, so its tokens are kept."""
     efforts = day["models"].setdefault(text(model) or "unknown", {})
-    return efforts.setdefault(text(effort) or UNRECORDED, {"turns": 0, **empty_counts()})
+    fresh = {"turns": 0, **empty_counts()} if turns else empty_counts()
+    return efforts.setdefault(text(effort) or UNRECORDED, fresh)
 
 
-def _add_counts(bucket, counts, turns):
-    """Add counters and their turns to a bucket. A cache-write lifetime is
-    added only where `counts` carries it, so a bucket that never had one does
-    not claim zero."""
-    bucket["turns"] += turns
+def _add_counts(bucket, counts, turns=None):
+    """Add counters, and their turns where given, to a bucket. A cache-write
+    lifetime is added only where `counts` carries it, so a bucket that never
+    had one does not claim zero."""
+    if turns is not None:
+        bucket["turns"] += turns
     for k in COUNTERS:
         bucket[k] += counts[k]
     for k in WRITES:
@@ -150,6 +155,19 @@ def record(days, date, model, counts, turns=1, effort=None):
     day = days.setdefault(date, _new_day())
     day["turns"] += turns
     _add_counts(_bucket_of(day, model, effort), counts, turns)
+
+
+def record_commit(days, date, commit, at, model, counts, effort=None):
+    """Tie usage to the commit it was spent on: add `counts` to that commit's
+    entry in the day's record, under the model and effort, and say when the
+    commit was made (`at`).
+
+    The usage is already in the record's own buckets, so this counts no turn
+    and no token a second time. The day must already be recorded: a turn is
+    recorded before it is tied to a commit.
+    """
+    tied = days[date].setdefault("commits", {}).setdefault(commit, {"at": at, "models": {}})
+    _add_counts(_bucket_of(tied, model, effort, turns=False), counts)
 
 
 def add_days(days, more):
@@ -197,8 +215,8 @@ def day_total(day):
 
 
 def merge(archive, scanned):
-    """Combine an archive with a fresh scan, keeping the larger record for
-    each (date, source).
+    """Combine an archive with a fresh scan, keeping for each (date, source)
+    the record with the larger total, the scan's on a tie.
 
     A record's measurable total grows while work continues and shrinks once
     its logs pass out of the agent's retention window, so neither policy is
@@ -207,48 +225,154 @@ def merge(archive, scanned):
     of the morning. Keeping the larger record does both jobs. It is decided
     per source because agents' logs expire independently: one day can hold a
     shrinking Claude Code record beside a growing Codex one.
+
+    A tie goes to the scan: an archived record converted from version 2 holds
+    everything as UNRECORDED, and a scan that finds the same total may say
+    which effort each token was spent at. The winning record brings its own
+    commits.
     """
     merged = {date: dict(day) for date, day in archive.items()}
     for date, day in scanned.items():
         target = merged.setdefault(date, {})
         for source, entry in day.items():
-            if source not in target or source_total(entry) > source_total(target[source]):
+            if source not in target or source_total(entry) >= source_total(target[source]):
                 target[source] = entry
     return merged
 
 
-def load(path):
-    """The archived days, by date and then by source, or {} when no archive
-    exists yet. A version 1 archive is read as Claude Code's."""
+def convert(version, days):
+    """The version 3 shape of the `days` of an archive written as `version`.
+
+    Version 1 predates sources and is filed under LEGACY_SOURCE. A version 1 or
+    2 model holds four counters and no efforts: they become its UNRECORDED
+    bucket, with no turns of their own (the record keeps its turns) and no
+    cache-write lifetimes, so no (date, source, model, counter) total moves.
+    Version 3 is returned as it is. Pure: nothing it is given is changed.
+    """
+    if version == VERSION:
+        return days
+    if version == 1:
+        days = {date: {LEGACY_SOURCE: day} for date, day in days.items()}
+    elif version != 2:
+        raise ArchiveError(f"a version {version} token archive; this clocwork reads versions 1 to {VERSION}")
+    return {date: {source: {"turns": entry["turns"],
+                            "models": {model: {UNRECORDED: {k: counts[k] for k in COUNTERS}}
+                                       for model, counts in entry["models"].items()}}
+                   for source, entry in sources.items()}
+            for date, sources in days.items()}
+
+
+def kept_copy(path, version):
+    """Where the archive at `path` is kept, as it was, when a save first
+    replaces it with a newer version: token_usage.json written as version 2
+    is kept as token_usage.v2.json beside it."""
+    root, ext = os.path.splitext(path)
+    return f"{root}.v{version}{ext}"
+
+
+def _read(path):
+    """The version a file was written as and its days converted to VERSION;
+    (VERSION, {}) when no archive exists yet."""
     if not os.path.exists(path):
-        return {}
+        return VERSION, {}
     # Deliberately not try/except: a corrupt archive must raise here, not
     # return {}. archive() calls load() then save()s the merged result, so a
     # swallowed error here would make save() write only the current scan's
-    # ~30 days, permanently erasing every archived day older than that.
+    # ~30 days, permanently erasing every archived day older than that. save()
+    # reads the file it is about to replace through here for the same reason:
+    # a corrupt file taken for an empty one would let any save replace it.
     with open(path) as f:
         data = json.load(f)
-    version, days = data.get("version"), data.get("days", {})
-    if version == 1:
-        return {date: {LEGACY_SOURCE: day} for date, day in days.items()}
-    if version == VERSION:
-        return days
-    raise ArchiveError(f"{path} is a version {version} token archive; "
-                       f"this clocwork reads versions 1 and {VERSION}")
+    version = data.get("version")
+    try:
+        return version, convert(version, data.get("days", {}))
+    except ArchiveError as e:
+        raise ArchiveError(f"{path} is {e}") from None
+
+
+def load(path):
+    """The archived days, by date and then by source, in the version 3 shape,
+    or {} when no archive exists yet. A version 1 or 2 archive is converted in
+    memory; the file is not touched until a save replaces it."""
+    return _read(path)[1]
+
+
+def _layout(value, level=0, key=None):
+    """`value` as json.dumps(value, indent=1) lays it out, except that each
+    entry of a record's "commits" (document, days, date, source, record, then
+    "commits": level 4) is one line of compact JSON, so that a commit is the
+    unit a diff of the committed archive shows."""
+    if not isinstance(value, dict) or not value:
+        return json.dumps(value)
+    one_line = level == 4 and key == "commits"
+    rows = [" " * (level + 1) + json.dumps(k) + ": " +
+            (json.dumps(v, separators=(",", ":")) if one_line else _layout(v, level + 1, k))
+            for k, v in value.items()]
+    return "{\n" + ",\n".join(rows) + "\n" + " " * level + "}"
+
+
+def _keep(path, version):
+    """Copy the archive at `path`, as it is, to its kept_copy for `version`,
+    unless one is there already: it is the only copy of the older archive, so
+    the first is never overwritten. Returns the copy it made, or None."""
+    with open(path, "rb") as f:
+        original = f.read()
+    kept = kept_copy(path, version)
+    try:
+        out = open(kept, "xb")
+    except FileExistsError:
+        return None
+    try:
+        with out:
+            out.write(original)
+        os.chmod(kept, 0o644)
+    except BaseException:
+        _discard(kept)
+        raise
+    return kept
+
+
+def _discard(*files):
+    for name in files:
+        if name:
+            try:
+                os.unlink(name)
+            except FileNotFoundError:
+                pass
 
 
 def save(path, days):
-    directory = os.path.dirname(path) or "."
-    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as tmp:
-        try:
-            json.dump({"version": VERSION, "days": dict(sorted(days.items()))}, tmp, indent=1)
-            tmp.write("\n")
-            tmp_name = tmp.name
-        except Exception:
-            tmp.close()
-            os.unlink(tmp.name)
-            raise
-    os.replace(tmp_name, path)
+    """Write `days` as the archive at `path`, version 3, unless that would
+    lower any (date, source) total of the archive it replaces: this is the
+    last place a bug upstream (a scan that found little, a merge that dropped
+    a source) can still be stopped before the logs it lost are gone for good.
+
+    The guard comes first, then the new file is written beside the old, then,
+    when the old one was an older version, it is kept once as kept_copy(), and
+    only then does os.replace swap them. Whatever stops the save before that
+    swap, a refusal or a failure, leaves the directory as it was: no temporary
+    file and no kept copy.
+    """
+    old_version, old = _read(path)
+    for date in sorted(old):
+        for source in sorted(old[date]):
+            was = source_total(old[date][source])
+            entry = days.get(date, {}).get(source)
+            now = source_total(entry) if entry is not None else 0
+            if now < was:
+                raise ArchiveError(f"refusing to save {path}: {source} on {date} would fall "
+                                   f"from {was:,} to {now:,} tokens")
+    tmp = tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path) or ".", delete=False)
+    keeping = None
+    try:
+        with tmp:
+            tmp.write(_layout({"version": VERSION, "days": dict(sorted(days.items()))}) + "\n")
+        if old_version != VERSION:
+            keeping = _keep(path, old_version)
+        os.replace(tmp.name, path)
+    except BaseException:
+        _discard(tmp.name, keeping)
+        raise
     # NamedTemporaryFile creates 0600; the archive is a committed, shared file.
     os.chmod(path, 0o644)
 

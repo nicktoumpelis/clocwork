@@ -1,8 +1,10 @@
+import copy
 import json
 import os
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 from clocwork import paths
 from clocwork import sources as src
@@ -21,10 +23,60 @@ def entry(output, model="claude-opus-5"):
         "turns": 1, "input": 0, "output": output, "cache_read": 0, "cache_write": 0}}}}
 
 
+# What a version 1 or 2 archive holds: a model's four counters, no efforts.
+V2_DAY = {"turns": 7, "models": {"claude-opus-4-8": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4},
+                                   "claude-haiku-4-5": {"input": 5, "output": 6, "cache_read": 7, "cache_write": 8}}}
+
+
+def old_day(output, model="claude-opus-5"):
+    """One day of a version 1 or 2 archive, with `output` tokens."""
+    return {"turns": 1, "models": {model: {"input": 0, "output": output, "cache_read": 0, "cache_write": 0}}}
+
+
+def unwritable(output):
+    """A record that passes the shrink guard (it holds `output` tokens) and then
+    fails while it is written, because one bucket carries a value JSON cannot."""
+    day = entry(output)
+    day["models"]["claude-opus-5"]["unrecorded"]["note"] = object()
+    return day
+
+
 def claude_only(projects):
     """Homes that point Claude Code at `projects` and every other agent at
     nothing, so the machine's own logs never reach a test."""
     return {s.KEY: [] for s in src.SOURCES} | {"claude-code": [projects]}
+
+
+class TestConversion(unittest.TestCase):
+    def test_a_version_2_record_keeps_every_count_under_unrecorded(self):
+        days = tu.convert(2, {"2026-08-06": {"claude-code": V2_DAY, "codex": V2_DAY}})
+        rec = days["2026-08-06"]["codex"]
+        self.assertEqual(rec["turns"], 7)
+        self.assertEqual(rec["models"]["claude-opus-4-8"], {"unrecorded": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4}})
+        self.assertEqual(tu.model_counts(rec), V2_DAY["models"])
+        self.assertNotIn("commits", rec)
+
+    def test_a_version_1_archive_is_claude_codes(self):
+        self.assertEqual(tu.convert(1, {"2026-08-06": V2_DAY}), tu.convert(2, {"2026-08-06": {"claude-code": V2_DAY}}))
+
+    def test_version_3_is_left_alone_and_others_are_refused(self):
+        v3 = tu.convert(2, {"d": {"claude-code": V2_DAY}})
+        self.assertEqual(tu.convert(3, v3), v3)
+        for version in (None, 0, 4, 99):
+            with self.subTest(version=version), self.assertRaises(tu.ArchiveError):
+                tu.convert(version, {})
+
+    def test_the_refusal_names_the_version_and_the_versions_that_are_read(self):
+        with self.assertRaisesRegex(tu.ArchiveError, "version 4 token archive; this clocwork reads versions 1 to 3"):
+            tu.convert(4, {})
+
+    def test_converting_changes_nothing_it_was_given(self):
+        given = {"d": {"claude-code": copy.deepcopy(V2_DAY)}}
+        before = copy.deepcopy(given)
+        converted = tu.convert(2, given)
+        self.assertEqual(given, before)
+        converted["d"]["claude-code"]["models"]["claude-opus-4-8"]["unrecorded"]["input"] += 1
+        self.assertEqual(given, before)             # and the result shares nothing with it
 
 
 class TestMerge(unittest.TestCase):
@@ -64,6 +116,20 @@ class TestMerge(unittest.TestCase):
         tu.merge(archived, {"2026-08-06": {"codex": entry(7)}})
         self.assertEqual(archived, {"2026-08-06": {"claude-code": entry(5)}})
 
+    def test_an_equal_scan_replaces_the_archived_record(self):
+        old = tu.convert(2, {"d": {"claude-code": V2_DAY}})
+        new = {"d": {"claude-code": {"turns": 7, "models": {"claude-opus-4-8": {"high": {"input": 36, "output": 0, "cache_read": 0, "cache_write": 0}}}}}}
+        self.assertEqual(tu.merge(old, new)["d"]["claude-code"], new["d"]["claude-code"])
+
+    def test_the_winning_record_brings_its_commits(self):
+        days = {}
+        tu.record(days, "d", "m", C, effort="high")
+        tu.record_commit(days, "d", "a" * 40, 1, "m", C, effort="high")
+        kept = {"d": {"claude-code": days["d"]}}
+        smaller = {"d": {"claude-code": entry(1)}}
+        self.assertIn("commits", tu.merge(kept, smaller)["d"]["claude-code"])
+        self.assertNotIn("commits", tu.merge(smaller, {"d": {"claude-code": entry(10)}})["d"]["claude-code"])
+
 
 class TestArchiveRoundTrip(unittest.TestCase):
     def test_load_of_a_missing_file_is_empty(self):
@@ -84,7 +150,7 @@ class TestArchiveRoundTrip(unittest.TestCase):
             tu.save(path, days)
             self.assertEqual(tu.load(path), days)
             with open(path) as f:
-                self.assertEqual(json.load(f)["version"], 2)
+                self.assertEqual(json.load(f)["version"], 3)
 
     def test_archive_merges_a_scan_into_an_existing_file(self):
         with tempfile.TemporaryDirectory() as d:
@@ -206,19 +272,24 @@ class TestArchiveRoundTrip(unittest.TestCase):
     def test_a_version_1_archive_is_read_as_claude_codes(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "token_usage.json")
-            self.write_raw(path, {"version": 1, "days": {"2026-08-06": entry(5)}})
-            self.assertEqual(tu.load(path), {"2026-08-06": {"claude-code": entry(5)}})
+            self.write_raw(path, {"version": 1, "days": {"2026-08-06": V2_DAY}})
+            days = tu.load(path)
+            self.assertEqual(list(days["2026-08-06"]), ["claude-code"])
+            self.assertEqual(days["2026-08-06"]["claude-code"]["turns"], 7)
+            self.assertEqual(tu.model_counts(days["2026-08-06"]["claude-code"]), V2_DAY["models"])
 
     def test_upgrading_a_version_1_archive_keeps_every_day_total(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "token_usage.json")
-            v1 = {"2026-08-06": entry(5), "2026-08-07": entry(11, model="claude-fable-5-1")}
+            v1 = {"2026-08-06": old_day(5), "2026-08-07": old_day(11, model="claude-fable-5-1")}
             self.write_raw(path, {"version": 1, "days": v1})
             tu.save(path, tu.load(path))
             with open(path) as f:
-                self.assertEqual(json.load(f)["version"], 2)
+                self.assertEqual(json.load(f)["version"], 3)
             self.assertEqual({date: tu.day_total(day) for date, day in tu.load(path).items()},
                              {"2026-08-06": 5, "2026-08-07": 11})
+            with open(os.path.join(d, "token_usage.v1.json")) as f:
+                self.assertEqual(json.load(f), {"version": 1, "days": v1})
 
     def test_an_unknown_version_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -226,8 +297,186 @@ class TestArchiveRoundTrip(unittest.TestCase):
             for data in ({"version": 99, "days": {}}, {"days": {}}):
                 with self.subTest(data=data):
                     self.write_raw(path, data)
-                    with self.assertRaises(tu.ArchiveError):
+                    with self.assertRaises(tu.ArchiveError) as raised:
                         tu.load(path)
+                    self.assertIn(path, str(raised.exception))
+                    self.assertIn(f"version {data.get('version')} token archive", str(raised.exception))
+
+    def test_the_first_save_over_an_older_archive_keeps_it_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}})
+            with open(path, "rb") as f:
+                original = f.read()
+            tu.save(path, tu.load(path))
+            kept = os.path.join(d, "token_usage.v2.json")
+            with open(kept, "rb") as f:
+                self.assertEqual(f.read(), original)
+            self.assertEqual(os.stat(kept).st_mode & 0o777, 0o644)
+            with open(path) as f:
+                self.assertEqual(json.load(f)["version"], 3)
+            with open(kept, "w") as f:
+                f.write("mine")
+            tu.save(path, tu.load(path))                 # version 3 over version 3: no copy
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}})
+            tu.save(path, tu.load(path))                 # a kept copy is never overwritten
+            with open(kept) as f:
+                self.assertEqual(f.read(), "mine")
+            self.assertEqual(sorted(os.listdir(d)), ["token_usage.json", "token_usage.v2.json"])
+
+    def test_the_kept_copy_is_named_beside_the_archive_by_the_version_it_holds(self):
+        self.assertEqual(tu.kept_copy("/w/token_usage.json", 2), "/w/token_usage.v2.json")
+        self.assertEqual(tu.kept_copy("/w/token_usage.json", 1), "/w/token_usage.v1.json")
+
+    def test_loading_an_older_archive_does_not_rewrite_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}})
+            with open(path, "rb") as f:
+                before = f.read()
+            self.assertEqual(tu.day_total(tu.load(path)["2026-08-06"]), 36)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_a_save_that_would_lower_a_days_total_is_refused_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            tu.save(path, {"2026-08-06": {"claude-code": entry(9), "codex": entry(4)}})
+            with open(path, "rb") as f:
+                before = f.read()
+            for smaller in ({"2026-08-06": {"claude-code": entry(8), "codex": entry(4)}},   # one source lower
+                            {"2026-08-06": {"claude-code": entry(8), "codex": entry(40)}},  # ... though the day is higher
+                            {"2026-08-06": {"claude-code": entry(9)}},                        # a source gone
+                            {}):                                                              # a day gone
+                with self.subTest(smaller=smaller), self.assertRaises(tu.ArchiveError):
+                    tu.save(path, smaller)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_the_refusal_names_the_source_and_day_and_both_totals(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            tu.save(path, {"2026-08-05": {"claude-code": entry(1234)}, "2026-08-06": {"codex": entry(4000)}})
+            with self.assertRaises(tu.ArchiveError) as raised:
+                tu.save(path, {"2026-08-05": {"claude-code": entry(1234)}, "2026-08-06": {"codex": entry(3999)}})
+            message = str(raised.exception)
+            for part in ("codex", "2026-08-06", "4,000", "3,999"):
+                self.assertIn(part, message)
+            self.assertNotIn("2026-08-05", message)
+
+    def test_a_refusal_over_an_older_archive_keeps_no_copy_of_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}})     # 36 tokens
+            with open(path, "rb") as f:
+                before = f.read()
+            with self.assertRaises(tu.ArchiveError):
+                tu.save(path, {"2026-08-06": {"claude-code": entry(35)}})
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_an_older_archive_saved_at_the_same_totals_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}})
+            tu.save(path, {"2026-08-06": {"claude-code": entry(36)}})
+            self.assertEqual(tu.day_total(tu.load(path)["2026-08-06"]), 36)
+
+    def test_a_failed_write_leaves_an_older_archive_and_the_directory_as_they_were(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": old_day(1)}}})
+            with open(path, "rb") as f:
+                before = f.read()
+            with self.assertRaises(TypeError):
+                tu.save(path, {"2026-08-06": {"claude-code": unwritable(5)}})
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_a_replace_that_fails_leaves_no_temporary_file_and_no_kept_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            self.write_raw(path, {"version": 2, "days": {"2026-08-06": {"claude-code": V2_DAY}}})
+            with open(path, "rb") as f:
+                before = f.read()
+            with mock.patch.object(tu.os, "replace", side_effect=OSError("disk gone")):
+                with self.assertRaises(OSError):
+                    tu.save(path, tu.load(path))
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_a_corrupt_archive_is_never_replaced_by_a_save(self):
+        # load() raises on one so that no scan is merged into nothing; save()
+        # reads the file it replaces for the same reason.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            for text in ('{"version": 3, "days": {"2026-08-06": {"claude-c', ""):
+                with self.subTest(text=text):
+                    with open(path, "w") as f:
+                        f.write(text)
+                    with self.assertRaises(ValueError):
+                        tu.save(path, {"2026-08-07": {"claude-code": entry(1)}})
+                    with open(path) as f:
+                        self.assertEqual(f.read(), text)
+                    self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_an_archive_of_another_version_is_never_replaced_by_a_save(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            self.write_raw(path, {"version": 99, "days": {"2026-08-06": {"claude-code": entry(5)}}})
+            with open(path, "rb") as f:
+                before = f.read()
+            with self.assertRaises(tu.ArchiveError):
+                tu.save(path, {"2026-08-07": {"claude-code": entry(1)}})
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_a_larger_record_with_another_model_mix_is_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            tu.save(path, {"d": {"claude-code": entry(9, model="claude-opus-5")}})
+            tu.save(path, {"d": {"claude-code": entry(10, model="claude-sonnet-5-5")}})
+            self.assertEqual(list(tu.load(path)["d"]["claude-code"]["models"]), ["claude-sonnet-5-5"])
+            self.assertEqual(os.listdir(d), ["token_usage.json"])        # a version 3 archive is kept no copy of
+
+    def test_a_save_that_only_adds_days_and_sources_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            tu.save(path, {"2026-08-06": {"claude-code": entry(9)}, "2026-08-07": {"claude-code": entry(3)}})
+            tu.save(path, {"2026-08-06": {"claude-code": entry(9)}, "2026-08-07": {"claude-code": entry(3)},
+                           "2026-08-08": {"codex": entry(1)}})
+            self.assertEqual(sorted(tu.load(path)), ["2026-08-06", "2026-08-07", "2026-08-08"])
+
+    def test_the_layout_is_json_with_one_space_of_indent_and_days_in_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            days = {"2026-08-07": {"codex": entry(3)}, "2026-08-06": {"claude-code": entry(9), "codex": {"turns": 0, "models": {}}}}
+            tu.save(path, days)
+            with open(path) as f:
+                self.assertEqual(f.read(), json.dumps({"version": 3, "days": dict(sorted(days.items()))}, indent=1) + "\n")
+
+    def test_commits_round_trip_on_one_line_each(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            days = {}
+            tu.record(days, "d", "m", C, effort="high")
+            tu.record_commit(days, "d", "a" * 40, 1795176000, "m", C, effort="high")
+            tu.record_commit(days, "d", "b" * 40, 1795176060, "m", C, effort="high")
+            tu.save(path, {"d": {"claude-code": days["d"]}})
+            self.assertEqual(tu.load(path), {"d": {"claude-code": days["d"]}})
+            with open(path) as f:
+                lines = f.read().splitlines()
+            self.assertEqual(sum("a" * 40 in line for line in lines), 1)
+            self.assertEqual(sum('"at"' in line for line in lines), 2)
+            tied = next(line for line in lines if "a" * 40 in line)
+            self.assertEqual(tied.strip().rstrip(","),
+                             json.dumps("a" * 40) + ": " + json.dumps(days["d"]["commits"]["a" * 40], separators=(",", ":")))
 
     def test_archive_files_each_scan_under_its_source(self):
         found = types.SimpleNamespace(KEY="found", LABEL="Found", default_homes=lambda env: [],
@@ -244,11 +493,43 @@ class TestArchiveRoundTrip(unittest.TestCase):
             original = {"2026-08-06": {"claude-code": entry(2)}}
             tu.save(path, original)
             # Attempt to save with an unserialisable value (will fail during json.dump)
-            bad_data = {"2026-08-06": {"claude-code": {"turns": 1, "models": {"m": {"high": {"input": object()}}}}}}
+            bad_data = {"2026-08-06": {"claude-code": unwritable(5)}}
             with self.assertRaises(TypeError):
                 tu.save(path, bad_data)
-            # Verify the original file is still intact
+            # Verify the original file is still intact, with nothing left beside it
             self.assertEqual(tu.load(path), original)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+
+class TestCommits(unittest.TestCase):
+    def test_a_commit_collects_the_usage_tied_to_it_by_model_and_effort(self):
+        days = {}
+        tu.record(days, "d", "m", C, effort="high")
+        tu.record_commit(days, "d", "a" * 40, 1795176000, "m", C, effort="high")
+        tu.record_commit(days, "d", "a" * 40, 1795176000, "m", dict(C, write_5m=2), effort="high")
+        tu.record_commit(days, "d", "a" * 40, 1795176000, "n", C)
+        commit = days["d"]["commits"]["a" * 40]
+        self.assertEqual(commit["at"], 1795176000)
+        self.assertEqual(commit["models"]["m"], {"high": {"input": 2, "output": 4, "cache_read": 6, "cache_write": 8, "write_5m": 2}})
+        self.assertEqual(commit["models"]["n"], {"unrecorded": C})
+
+    def test_a_commit_is_one_entry_per_hash(self):
+        days = {}
+        tu.record(days, "d", "m", C)
+        tu.record_commit(days, "d", "a" * 40, 1, "m", C)
+        tu.record_commit(days, "d", "b" * 40, 2, "m", C)
+        self.assertEqual({h: c["at"] for h, c in days["d"]["commits"].items()}, {"a" * 40: 1, "b" * 40: 2})
+
+    def test_tying_usage_to_a_commit_counts_no_turn_and_no_token_again(self):
+        days = {}
+        tu.record(days, "d", "m", C, effort="high")
+        before = (days["d"]["turns"], tu.source_total(days["d"]), tu.model_counts(days["d"]))
+        tu.record_commit(days, "d", "a" * 40, 1, "m", C, effort="high")
+        self.assertEqual((days["d"]["turns"], tu.source_total(days["d"]), tu.model_counts(days["d"])), before)
+
+    def test_a_commit_needs_the_day_its_turn_was_recorded_on(self):
+        with self.assertRaises(KeyError):
+            tu.record_commit({}, "d", "a" * 40, 1, "m", C)
 
 
 class TestCounters(unittest.TestCase):

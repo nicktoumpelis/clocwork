@@ -371,7 +371,7 @@ class TestInputs(unittest.TestCase):
             fx.make_polyglot_repo(d)
             archive = os.path.join(d, "t.json")
             with open(archive, "w") as f:
-                json.dump({"version": 2, "days": {"2025-02-03": {"claude-code": {"turns": 1, "models": {
+                json.dump({"version": 3, "days": {"2025-02-03": {"claude-code": {"turns": 1, "models": {
                     "claude-opus-4-6": {"unrecorded": {
                         "turns": 1, "input": 0, "output": 70, "cache_read": 0, "cache_write": 0}}}}}}}, f)
             rec = Recorder()
