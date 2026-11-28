@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from clocwork import agents, paths
+from clocwork import agents, paths, ties
 from clocwork import sources as src
 from clocwork import tokens as tu
 from clocwork.sources import claude_code as cc
@@ -700,6 +700,47 @@ class TestClaudeCodeTies(unittest.TestCase):
         with mock.patch("clocwork.ties.repo_commits", return_value=[]) as asked:
             cc.scan_directories([self.d], repo=self.repo)
         asked.assert_called_once_with(self.repo, since="2026-11-20")
+
+    def test_a_timestamp_at_the_calendar_s_edge_never_stops_the_scan(self):
+        # The day before the first call cannot be named at either edge: on the
+        # first day there is none, and an offset can carry the moment out of
+        # the calendar altogether. Git is then asked for the whole log.
+        def stamped(record, stamp):
+            rec = json.loads(record)
+            rec["timestamp"] = stamp
+            return json.dumps(rec)
+        make_commit(self.repo, "Add parser", TIE_DAY + "T12:10:00+00:00")
+        for stamp in ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"):
+            with self.subTest(stamp=stamp):
+                d = os.path.join(self.tmp, "edge", stamp)
+                write_transcripts(d, {"s1.jsonl": [
+                    stamped(tie_call("toolu_c1", "00:00:00", 'git commit -q -m "Add parser"'), stamp),
+                    stamped(call_result("toolu_c1", TIE_DAY, "00:00:01"), stamp),
+                    tie_turn("msg_t1", "12:00:00"),
+                ]})
+                without = cc.scan_directories([d]).days
+                with mock.patch("clocwork.ties.repo_commits", wraps=ties.repo_commits) as asked:
+                    days = cc.scan_directories([d], repo=self.repo).days
+                asked.assert_called_once_with(self.repo, since=None)
+                self.assertEqual({k: (v["turns"], v["models"]) for k, v in days.items()},
+                                 {k: (v["turns"], v["models"]) for k, v in without.items()})
+                self.assertEqual(sum(v["turns"] for v in days.values()), 2)
+
+    def test_a_call_written_twice_before_its_result_keeps_its_earliest_start(self):
+        # Two copies of one call, half a minute apart, then its result. The
+        # commit falls between them, so only the earlier start brackets it,
+        # whichever copy the file holds first.
+        early = tie_call("toolu_c1", "12:09:00", 'git commit -q -m "Add parser"', msg_id="msg_a")
+        late = tie_call("toolu_c1", "12:09:30", 'git commit -q -m "Add parser"', msg_id="msg_b")
+        h = make_commit(self.repo, "Add parser", TIE_DAY + "T12:09:10+00:00")
+        for order in ((early, late), (late, early)):
+            with self.subTest(first=json.loads(order[0])["timestamp"]):
+                d = os.path.join(self.tmp, "twice", json.loads(order[0])["timestamp"])
+                write_transcripts(d, {"s1.jsonl": [
+                    tie_turn("msg_t1", "12:00:00"), *order, call_result("toolu_c1", TIE_DAY, "12:10:01")]})
+                tied = cc.scan_directories([d], repo=self.repo).days[TIE_DAY].get("commits", {})
+                self.assertEqual(list(tied), [h])
+                self.assertEqual(tu.source_total(tied[h]), 3 * TOKENS)
 
     def test_tied_tokens_never_exceed_the_record(self):
         for scenario in (quiet, lifetimes, rewritten, failed_first, day_before, sub_agent, two_sessions,

@@ -206,7 +206,10 @@ class _Collected:
         at = tokens.epoch(rec.get("timestamp"))
         if at is not None:
             for call, command in _commit_calls(msg):
-                waiting[call] = (at, command)
+                # A second copy before the result keeps the earlier start, so
+                # it can never shrink the bracket or turn it inside out.
+                if call not in waiting or at < waiting[call][0]:
+                    waiting[call] = (at, command)
         usage = msg.get("usage")
         if not usage or not isinstance(usage, dict):
             return
@@ -279,8 +282,13 @@ class _Collected:
         first = min(start for start, _end, _command in self.calls.values())
         # A day early: git bounds the log at midnight UTC, and a call's
         # bracket, widened by ties.SLACK, can reach back past the midnight
-        # of the day it was recorded on.
-        since = (datetime.fromtimestamp(first, timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        # of the day it was recorded on. At the calendar's edges there is no
+        # such day to name (the first day has none before it, and an offset
+        # can carry a stamp out of the calendar), so git reads the whole log.
+        try:
+            since = (datetime.fromtimestamp(first, timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        except (ValueError, OverflowError, OSError):
+            since = None
         resolved = ties.resolve(self.calls, ties.repo_commits(repo, since=since))
         if not resolved:
             return {}
