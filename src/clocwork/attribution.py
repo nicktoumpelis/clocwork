@@ -234,21 +234,28 @@ class Profiles:
         self._scale = scale
 
     def of(self, agent):
-        """The mix per line `agent` is estimated at, as a new mix. An agent measured under its exact name has its own
-        rate. Any other agent of a Claude family borrows the pooled rate of the family's measured agents, if it has
-        any, with each one's cells for the model it credits put under the agent's own id, so that an older model
+        """The mix per line `agent` is estimated at, as a new mix. An agent whose own commits on measured days, under
+        its exact name, were given tokens has its own rate. Otherwise an agent of a Claude family borrows the pooled
+        rate of the family's measured agents (itself among them, if it changed lines there), when they were given
+        tokens, with each one's cells for the model it credits put under the agent's own id, so that an older model
         is priced as itself; cells of a helper model keep their name. Failing that, the pooled rate of every measured
-        agent, as measured."""
+        agent, as measured. A level that holds no tokens is no rate: an agent whose trailer names one model on days
+        the archive holds only another was given nothing there, but its lines did not cost nothing."""
         if self._scale is None:
             return None
-        if agent in self._received:
+        if self._holds([agent]):
             return self._per_line([agent])
         read = model_of_agent(agent)
         if read is not None:
             family = [other for other in self._received if (model_of_agent(other) or (None,))[0] == read[0]]
-            if family:
+            if self._holds(family):
                 return self._per_line(family, id_of_agent(agent))
         return self._per_line(list(self._received))
+
+    def _holds(self, agents):
+        """Whether `agents`, all of them measured, were given any tokens between them."""
+        return all(agent in self._received for agent in agents) and \
+            sum(total(self._received[agent]) for agent in agents) > 0
 
     def _per_line(self, agents, relabel=None):
         """What `agents` were given, over the lines they changed, times the scale. With `relabel`, an id, each agent's
@@ -272,8 +279,10 @@ def profiles(key, entries, commits, shares):
     Tokens that landed anywhere else (a merge, a commit with no trailer or another reader's, a commit of a day nobody
     measured or one without lines) and a day's tokens that landed nowhere were still spent on the work: planning and
     review are part of what the lines cost. So every rate is scaled by one factor, all of `key`'s measured tokens over
-    the ones those commits were given, and the measured days' commits estimated at their own rates would give back
-    every measured token. With nothing given to those commits there is no rate."""
+    the ones those commits were given. The pooled rate is then the measured tokens over the lines those commits
+    changed, and the measured days' commits estimated at their agents' rates give back every measured token whenever
+    every measured agent was given some; an agent given none borrows a rate (see `Profiles.of`), and then they give
+    back more. With nothing given to those commits there is no rate."""
     made = sorted((c for c in commits if c["source"] == key and c["churn"] > 0 and c["day"] in entries),
                   key=lambda c: c["index"])
     agent_of = {}

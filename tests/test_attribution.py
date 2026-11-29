@@ -593,14 +593,22 @@ class TestEstimated(unittest.TestCase):
                 p = at.profiles("claude-code", entries, commits, given)
                 self.assertAlmostEqual(at.total(p.of("Claude Sonnet 5.5")) * 7, 96)
 
-    def test_an_agent_measured_and_given_nothing_is_estimated_at_nothing(self):
-        # Sonnet 5.5 changed lines on the measured day, but every token there was Opus and went to the Opus commit.
-        # Sonnet's own rate is no tokens, so its commit on the unmeasured day gets no share; it does not borrow.
+    def test_an_agent_measured_and_given_nothing_borrows_its_familys_rate(self):
+        # Opus 4.8 changed 100 lines on the measured day, but every token there was Opus 5.5's and went to the Opus
+        # 5.5 commit. A commit that changed lines did not cost nothing, so Opus 4.8 borrows the family's pool: 900 over
+        # the 150 lines both changed, 6 a line, under its own id.
         entries = {DAY: rec([(OPUS, "high", 900)])}
-        commits = [commit(0, "Claude Sonnet 5.5", 100), commit(1, "Claude Opus 5.5", 50),
-                   commit(2, "Claude Sonnet 5.5", 10, day=EARLIER), commit(3, "Claude Opus 5.5", 10, day=EARLIER)]
-        shares = at.attribute("claude-code", entries, commits)
-        self.assertEqual(estimates(shares), {3: {(OPUS, "high"): 180}})
+        commits = [commit(0, "Claude Opus 4.8", 100), commit(1, "Claude Opus 5.5", 50),
+                   commit(2, "Claude Opus 4.8", 10, day=EARLIER)]
+        self.assertEqual(self.estimated(entries, commits), {2: {("claude-opus-4-8", "high"): 60}})
+
+    def test_an_agent_whose_family_was_given_nothing_gets_the_agents_pooled_mix(self):
+        # Every token was Sonnet's and went to the Sonnet commit; neither Opus agent was given any. Opus 4.8 takes the
+        # pool of every measured agent, 1200 over 200 lines, 6 a line, as measured.
+        entries = {DAY: rec([(SONNET, "high", 1200)])}
+        commits = [commit(0, "Claude Opus 4.8", 100), commit(1, "Claude Opus 5.5", 50),
+                   commit(2, "Claude Sonnet 5.5", 50), commit(3, "Claude Opus 4.8", 10, day=EARLIER)]
+        self.assertEqual(self.estimated(entries, commits), {3: {(SONNET, "high"): 60}})
 
     def relabelled(self):
         """Fractions whose sums come out differently to the last bit in another order, when an agent borrows from
