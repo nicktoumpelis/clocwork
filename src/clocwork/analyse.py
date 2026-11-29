@@ -849,8 +849,8 @@ def by_model(keys, entries_by_key, priced):
 # and corrects and adds price rows; method 3 gives each commit the tokens the
 # archive ties to it and its models' part of the rest of its day, estimates
 # the days nobody measured per agent, model and effort, and prices each
-# estimate as its own model. An output written before the field existed was
-# made under method 1.
+# estimate model by model on its commit's day. An output written before the
+# field existed was made under method 1.
 METHOD = 3
 
 
@@ -867,8 +867,8 @@ def token_summary(archive_days, results, shares_by_key=None, priced=None):
     `shares_by_key` is what attribute_tokens gives the same archive and
     results, and `priced` is priced_cells of those shares; each is made here
     when not given. The estimates are the "e" shares, and the lifetime cost is
-    the measured cost plus what they cost, each priced as its own model on its
-    own day; the measured cost is the archive's. `by_model` is the same
+    the measured cost plus what they cost, each priced model by model on its
+    commit's day; the measured cost is the archive's. `by_model` is the same
     tokens and cost by agent, model and effort (by_model).
     """
     archive_days = records_with_tokens(archive_days)

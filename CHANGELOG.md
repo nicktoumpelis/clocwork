@@ -29,9 +29,9 @@ All notable changes to clocwork are recorded here. The format follows
   tied to gets them (see Changed), met by its hash or, once rewritten, by an
   author time that is one archived tie's alone and one commit's that no hash
   met, and the rule that decides whether a scan replaces an archived record
-  compares them. Only a day whose transcripts
-  are still on disk when this release first scans it can hold ties, which is
-  why they are archived: transcripts expire.
+  compares them. Only a day whose transcripts are still on disk when this
+  release first scans it can hold ties, which is why they are archived:
+  transcripts expire.
 
 - The page shows a table, "Tokens by model and effort", under the token
   chart: a row per model and effort, and per agent when there are several,
@@ -77,8 +77,9 @@ All notable changes to clocwork are recorded here. The format follows
   tokens per line changed, by model, effort and counter, that the commits
   giving the same name in their trailer were given on the measured days,
   where every commit of an agent was estimated at the agent's one rate. A
-  name never given any borrows the rate of its model family's measured
-  commits, under its own model, when those were given any, and failing that
+  name whose commits were given none there borrows the rate of the commits
+  there that name a model of its family, when those were given any, with
+  the tokens of the model each names under its own model, and failing that
   takes the rate across all the agent's commits; one factor per agent keeps
   that rate at its measured tokens over the lines its commits changed on the
   measured days. Each estimated commit is priced model by model at the list
@@ -89,9 +90,11 @@ All notable changes to clocwork are recorded here. The format follows
   since no single rate made the estimate.
 
 - For an existing workspace, the estimate and the lifetime cost can move
-  either way. An older model is estimated at the rate of its family's
-  measured models, rather than at the measured window's, and priced at its
-  own list prices, when a model of its family was measured; otherwise it is
+  either way. An older model whose commits were given no tokens on the
+  measured days is estimated at the rate of the commits there that name a
+  model of its family, when those were given any, rather than at the
+  measured window's rate, and its main tokens are priced at its own list
+  prices, a sub-agent's helper models keeping theirs; otherwise it is
   estimated at the rate across all the agent's commits and priced at the
   measured mix, as before. Opus 4 and 4.1 list at three times the price of
   Opus 4.5 to 5, for one. Estimated tokens of a model the price table does

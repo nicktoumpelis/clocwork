@@ -430,28 +430,34 @@ changed that the commits giving the same name in their trailer were given on
 the measured days, model by model, effort by effort and counter by counter.
 The name is matched as written, so `Claude Opus 4.7` and
 `Claude Opus 4.7 (1M)` are two names. A name whose commits were given
-nothing there, such as an older model the logs no longer cover or a `(1M)`
-name never measured, borrows the rate of the measured commits of its model's
-family (all Opus models together, whatever their version or context), with
-the tokens of the models they credit put under its own model, when those
-commits were given any; failing that, it takes the rate across all the
-agent's commits. Every rate of an agent is scaled by one factor, so that the rate
-across its commits is its measured tokens over the lines its commits changed
-on the measured days: tokens tied to a merge or to a commit with no trailer,
-and a day's tokens that reached no commit, were still spent on the work. The
-run summary gives the rate across every agent that has one, per AI line on
-measured days.
+nothing there, or that has no commit there, such as an older model's or a
+`(1M)` name's, borrows the rate of the commits on the measured days whose
+names give a model of its family (all Opus models together, whatever their
+version or context), when those were given any, with the tokens of the model
+each of them names put under its own model; failing that, it takes the rate
+across all the agent's commits. Every rate of an agent is scaled by one
+factor, so that the rate across its commits is its measured tokens over the
+lines its commits changed on the measured days: tokens tied to a merge or to
+a commit with no trailer, and a day's tokens that reached no commit, were
+still spent on the work. The run summary gives the rate across every agent
+that has one, per AI line on measured days.
 
 The result is priced at API list prices: each measured day at the prices in
-force on it, and each estimated commit model by model, at the prices in
-force on its own day. So an estimate for an older model is priced at that
-model's own list prices when a model of its family was measured, and
-otherwise at the measured mix, the models the rate across the agent's
-commits is made of. Estimated tokens of a model the price table does not
-know, which is every Claude 3 model today, are left out of the cost and
-counted as `unpriced_estimated_tokens`. The lifetime cost is the measured
-cost plus what the priced estimates cost, and each commit carries the cost
-of its own tokens. Its electricity is estimated too.
+force on it, and each estimated commit model by model, at the prices in force
+on its own day, as the models its rate holds. A name's own rate holds the
+models its own commits were given. A borrowed family rate holds the tokens of
+the model each lending commit names under the estimated commit's own model,
+priced at that model's list prices, and the tokens of any other model, such as
+a sub-agent's Haiku, under their own ids and prices. So the main tokens of an
+older model whose commits were given nothing on the measured days are priced
+at its own list prices when commits naming a model of its family were given
+tokens there, and otherwise at the measured mix: the models the archive
+recorded, of which the rate across the agent's commits is made. Estimated
+tokens of a model the price table does not know, which is every Claude 3 model
+today, are left out of the cost and counted as `unpriced_estimated_tokens`.
+The lifetime cost is the measured cost plus what the priced estimates cost,
+and each commit carries the cost of its own tokens. Its electricity is
+estimated too.
 
 A cache write costs more the longer the cache keeps it, so each is priced by
 its lifetime: on a Claude model, 1.25 times the input price for five minutes
