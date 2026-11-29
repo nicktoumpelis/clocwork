@@ -398,8 +398,9 @@ tokens, and a scan of the same turns that ties fewer leaves the ties already
 archived alone.
 
 A commit's tokens are the tokens tied to its own session, met by its hash
-or, for a commit rewritten since, by its author time, plus its share of the
-rest of its agent's day. Only Claude Code's records hold ties (see
+or, for a commit rewritten since, by its author time where that time is one
+archived tie's alone and one commit's that no hash met, plus its share of
+the rest of its agent's day. Only Claude Code's records hold ties (see
 [Claude Code](#claude-code)). The rest of the day is what the agent's record
 holds beyond the ties met in the history, and it goes model by model: each
 model's tokens go, by lines changed, to that day's commits of the agent
@@ -425,14 +426,16 @@ which GitHub credits when one of its review suggestions is accepted.
 A day the archive does not cover for an agent, but on which that agent's
 commits changed lines, is estimated commit by commit; a record that holds no
 tokens covers nothing. Each commit is estimated from the tokens per line
-changed that the commits crediting the same name in their trailer (for Claude
-Code, the same model, such as Claude Opus 4.7) were given on the measured
-days, model by model, effort by effort and counter by counter. A name whose
-commits were given nothing there, such as an older model the logs no longer
-cover, borrows the rate of the measured commits of its model's family (all
-Opus models together), with the tokens of the models they credit put under
-its own model; failing that, it takes the rate across all the agent's
-commits. Every rate of an agent is scaled by one factor, so that the rate
+changed that the commits giving the same name in their trailer were given on
+the measured days, model by model, effort by effort and counter by counter.
+The name is matched as written, so `Claude Opus 4.7` and
+`Claude Opus 4.7 (1M)` are two names. A name whose commits were given
+nothing there, such as an older model the logs no longer cover or a `(1M)`
+name never measured, borrows the rate of the measured commits of its model's
+family (all Opus models together, whatever their version or context), with
+the tokens of the models they credit put under its own model, when those
+commits were given any; failing that, it takes the rate across all the
+agent's commits. Every rate of an agent is scaled by one factor, so that the rate
 across its commits is its measured tokens over the lines its commits changed
 on the measured days: tokens tied to a merge or to a commit with no trailer,
 and a day's tokens that reached no commit, were still spent on the work. The
@@ -441,11 +444,14 @@ measured days.
 
 The result is priced at API list prices: each measured day at the prices in
 force on it, and each estimated commit model by model, at the prices in
-force on its own day, so an older model is priced at its own list prices.
-The lifetime cost is the measured cost plus what the estimated commits cost,
-and each commit carries the cost of its own tokens. Estimated tokens of a
-model the price table does not know are left out of the cost and counted
-apart. Its electricity is estimated too.
+force on its own day. So an estimate for an older model is priced at that
+model's own list prices when a model of its family was measured, and
+otherwise at the measured mix, the models the rate across the agent's
+commits is made of. Estimated tokens of a model the price table does not
+know, which is every Claude 3 model today, are left out of the cost and
+counted as `unpriced_estimated_tokens`. The lifetime cost is the measured
+cost plus what the priced estimates cost, and each commit carries the cost
+of its own tokens. Its electricity is estimated too.
 
 A cache write costs more the longer the cache keeps it, so each is priced by
 its lifetime: on a Claude model, 1.25 times the input price for five minutes
@@ -496,7 +502,8 @@ written under an older method, or under none, prints a token review once,
 after its summary: the archive it read, how much of it records the effort
 and the cache lifetime, how many commits are tied to their sessions and with
 how many tokens (when any are), and the measured and lifetime cost estimates
-and the unpriced tokens before and after. The first run after an upgrade
+and the unpriced tokens before and after, followed by the estimated tokens
+no price covers when there are any. The first run after an upgrade
 prints it, and a `-q` run consumes it without printing it, since it
 writes the output all the same. `tokens` and `render` neither print nor
 consume it, and a workspace with no earlier tokens block to compare with, or

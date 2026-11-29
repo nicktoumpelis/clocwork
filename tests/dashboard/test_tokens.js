@@ -154,12 +154,19 @@ if (fixture) check(freeRows.length > 0, 'sanity: shown commits with a figure to 
 check(freeRows.every(r => !/\$|list price/.test(titleOf(r))), 'a commit with no cost says nothing of cost (' + freeRows.length + ' titles)');
 
 section('the Tokens column header');
-// The header is markup, which the fake DOM does not parse, so it is read from the page's file.
-const html = require('fs').readFileSync(require('path').join(require('path').dirname(page.bodiesFile), 'index.html'), 'utf8');
-const header = (/<th[^>]*data-sort="tokens"[^>]*title="([^"]*)"/.exec(html) || [])[1] || '';
-check(/tied to its own session/.test(header) && /rest of its agent.s day/.test(header) && /lines changed/.test(header) && /nobody measured/.test(header),
-      'the header says what a commit’s tokens are: ' + header);
-check(!/measured or estimated total for the UTC day/.test(header), 'and no longer says they are the day’s total');
+// The script sets the header's title from the method the output was written under.
+const HEADER_3 = 'Tokens attributed to the commit: those tied to its own session, plus its share of the rest of its ' +
+  'agent\'s day, split by lines changed among the commits that credit each model, or among all of them when none does. ' +
+  'For a day nobody measured, an estimate from the lines changed.';
+const HEADER_OLD = 'Tokens attributed to the commit: its agent\'s measured or estimated total for the UTC day the commit was ' +
+  'made on, split across that agent\'s commits of that day by lines changed';
+const headerOf = p => (p.headers.filter(h => h.getAttribute('data-sort') === 'tokens')[0] || {}).title;
+check(headerOf(page) === (T.method >= 3 ? HEADER_3 : HEADER_OLD), 'the header says what this output’s tokens are: ' + headerOf(page));
+for (const [name, edit, want] of [['method 2', R => { R.summary.tokens.method = 2; }, HEADER_OLD],
+                                  ['no method', R => { delete R.summary.tokens.method; }, HEADER_OLD],
+                                  ['method 4', R => { R.summary.tokens.method = 4; }, HEADER_3]]) {
+  check(headerOf(load({ raw: edit })) === want, name + ': the header says ' + (want === HEADER_3 ? 'ties and the share by model' : 'the day’s total split by lines'));
+}
 
 section('independent of the selection');
 const before = [cardValue('Tokens (lifetime est. ceiling)'), cardValue('Measured'), cardValue('Output per Line')];

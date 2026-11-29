@@ -1,9 +1,9 @@
 // tests/dashboard/test_tokens_models.js
 // The table of tokens by model and effort under the token chart, and the
-// sentences about the estimate and the cost in the chart's note. Every figure the page shows is
-// compared with a figure computed here, from summary.tokens.by_model, with
-// this file's own Intl formatters: never with another cell, never with
-// anything the page computed.
+// sentences about the estimate and the cost in the chart's note. Every
+// figure the page shows is compared with a figure computed here, from
+// summary.tokens.by_model, with this file's own Intl formatters: never with
+// another cell, never with anything the page computed.
 'use strict';
 const { load } = require('./harness');
 const { check, section, done } = require('./check');
@@ -267,9 +267,10 @@ section('the note says how the estimate and the cost were made');
   const int = new Intl.NumberFormat('en-US');
   const rated = (T.sources || []).filter(s => s.ratio);
   if (!real) check(T.method >= 3 && rated.length > 0, 'sanity: the fixture\u2019s block was made under method 3, with a rate (' + rated.length + ')');
-  const perAgent = s => 'Its earlier days are estimated commit by commit, at the tokens per line changed that the commits crediting ' +
-    'the same agent were given on its measured days, or, for an agent given none there, its model family\u2019s rate, else the ' +
-    'rate across them all: ' + int.format(Math.round(s.ratio)) + ' tokens per line changed. ';
+  const perAgent = s => 'Its earlier days are estimated commit by commit, each at the tokens per line changed that the commits ' +
+    'giving the same name in their trailer were given on its measured days, or, for a name given none there, at the rate of ' +
+    'its model family, else at the rate across all its commits. Every rate is scaled so that the rate across all its commits ' +
+    'is its measured tokens over the lines they changed on those days: ' + int.format(Math.round(s.ratio)) + ' tokens per line changed. ';
   const oneRate = s => 'Its earlier days are estimated at ' + int.format(Math.round(s.ratio)) +
     ' tokens per line changed in commits credited to ' + s.label + ', calibrated only on its measured window';
   const OLD_COST = /cache reads and writes at their own rates, and scales with the same ceiling: it is what/;
@@ -292,6 +293,33 @@ section('the note says how the estimate and the cost were made');
   checkOld('method 2', load({ raw: R => { R.summary.tokens.method = 2; } }).byId('tokenNote').textContent);
   checkOld('no method', load({ raw: R => { delete R.summary.tokens.method; } }).byId('tokenNote').textContent);
   checkNew('method 4', load({ raw: R => { R.summary.tokens.method = 4; } }).byId('tokenNote').textContent);
+}
+
+section('the note on a source without a rate');
+{
+  // A source whose agents changed no line on its measured days has no rate. Under method 3 the tokens tied to a
+  // commit's own session still reach that commit, whatever its trailer says, and only Claude Code's records hold ties.
+  const tiedText = s => 'No commit credited to ' + s.label + ' changed a line on those days, so only the tokens tied to a ' +
+    'commit\u2019s own session reach a commit, and no earlier day is estimated for it. ';
+  const noneText = s => 'No commit credited to ' + s.label + ' changed a line on those days, so its tokens land on no commit and ' +
+    'no earlier day is estimated for it. ';
+  const unrated = edit => load({ raw: R => { R.summary.tokens.sources.forEach(s => { s.ratio = 0; }); R.summary.tokens.ratio = 0; edit(R); } });
+  const S = T.sources || [];
+  const claude = S.filter(s => s.key === 'claude-code');
+  if (!real) check(claude.length === 1 && T.tied_tokens > 0 && T.method >= 3, 'sanity: the fixture holds Claude Code with tied tokens, under method 3');
+  if (S.length) {
+    const tiedNote = unrated(() => {}).byId('tokenNote').textContent;
+    check(T.tied_tokens > 0 ? claude.every(s => tiedNote.indexOf(tiedText(s)) >= 0 && tiedNote.indexOf(noneText(s)) < 0) : true,
+          'with ties, Claude Code says only tied tokens reach a commit: ' + tiedNote.slice(0, 260));
+    check(S.filter(s => s.key !== 'claude-code').every(s => tiedNote.indexOf(noneText(s)) >= 0),
+          'and every other source, which holds no ties, keeps saying its tokens land on no commit');
+    const noTies = unrated(R => { R.summary.tokens.tied_tokens = 0; R.summary.tokens.tied_commits = 0; }).byId('tokenNote').textContent;
+    check(S.every(s => noTies.indexOf(noneText(s)) >= 0) && noTies.indexOf('tied to a commit') < 0,
+          'without ties, every source says its tokens land on no commit');
+    const older = unrated(R => { R.summary.tokens.method = 2; }).byId('tokenNote').textContent;
+    check(S.every(s => older.indexOf(noneText(s)) >= 0) && older.indexOf('tied to a commit') < 0,
+          'an output of method 2 keeps the wording true of it');
+  }
 }
 
 section('without by_model');

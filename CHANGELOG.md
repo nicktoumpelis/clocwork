@@ -26,8 +26,10 @@ All notable changes to clocwork are recorded here. The format follows
   a session is found by its author time, which survives an amend or a
   rebase, and the tokens of the turns that led to it are archived under
   `commits`, in the record of each turn's own UTC day. Each commit they are
-  tied to gets them (see Changed), and the rule that decides whether a scan
-  replaces an archived record compares them. Only a day whose transcripts
+  tied to gets them (see Changed), met by its hash or, once rewritten, by an
+  author time that is one archived tie's alone and one commit's that no hash
+  met, and the rule that decides whether a scan replaces an archived record
+  compares them. Only a day whose transcripts
   are still on disk when this release first scans it can hold ties, which is
   why they are archived: transcripts expire.
 
@@ -52,7 +54,8 @@ All notable changes to clocwork are recorded here. The format follows
   token review once, after its summary: the archive it read, how much of it
   records the effort and the cache lifetime, how many commits are tied to
   their sessions and with how many tokens (when any are), and the measured
-  and lifetime cost estimates and the unpriced tokens before and after. `-q`
+  and lifetime cost estimates and the unpriced tokens before and after, with
+  the estimated tokens no price covers when there are any. `-q`
   prints nothing, so a quiet first run consumes it. The tokens block of
   `full_commit_data.json` now carries a `method`, the version of the rules
   its figures were computed under, which is how a run knows the output it
@@ -72,22 +75,29 @@ All notable changes to clocwork are recorded here. The format follows
 
 - A day nobody measured is estimated commit by commit, each commit at the
   tokens per line changed, by model, effort and counter, that the commits
-  crediting the same name in their trailer were given on the measured days,
+  giving the same name in their trailer were given on the measured days,
   where every commit of an agent was estimated at the agent's one rate. A
   name never given any borrows the rate of its model family's measured
-  commits, under its own model, and failing that takes the rate across all
-  the agent's commits; one factor per agent keeps that rate at its measured
-  tokens over the lines its commits changed on the measured days. Each
-  estimated commit is priced model by model at the list prices in force on
-  its own day, and the lifetime cost is the measured cost plus what the
-  estimated commits cost, where it was the measured cost scaled up by the
-  estimated tokens. The measured cost does not change. For an existing
-  workspace the estimate and the lifetime cost can move either way: an older
-  model is now estimated at its own family's rate rather than at the mix of
-  the measured window, and priced at its own list prices, which are higher
-  for Opus 4 and 4.1 than for later Opus models and lower for Sonnet and
-  Haiku than for Opus. The run summary's token line gives the rate as
-  `per AI line on measured days`, since no single rate made the estimate.
+  commits, under its own model, when those were given any, and failing that
+  takes the rate across all the agent's commits; one factor per agent keeps
+  that rate at its measured tokens over the lines its commits changed on the
+  measured days. Each estimated commit is priced model by model at the list
+  prices in force on its own day, and the lifetime cost is the measured cost
+  plus what the priced estimates cost, where it was the measured cost scaled
+  up by the estimated tokens. The measured cost does not change. The run
+  summary's token line gives the rate as `per AI line on measured days`,
+  since no single rate made the estimate.
+
+- For an existing workspace, the estimate and the lifetime cost can move
+  either way. An older model is estimated at the rate of its family's
+  measured models, rather than at the measured window's, and priced at its
+  own list prices, when a model of its family was measured; otherwise it is
+  estimated at the rate across all the agent's commits and priced at the
+  measured mix, as before. Opus 4 and 4.1 list at three times the price of
+  Opus 4.5 to 5, for one. Estimated tokens of a model the price table does
+  not know, which is every Claude 3 model today, are left out of the
+  lifetime cost and counted as `unpriced_estimated_tokens`, where before
+  every estimate was priced at the measured mix.
 
 - Cache writes are priced by how long the cache keeps them: on a Claude
   model, 1.25 times the input price for five minutes and 2 times for one

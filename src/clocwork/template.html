@@ -704,7 +704,7 @@ var THEME = (function() {
                 <th class="sortable" data-sort="churn" title="Sorts by lines added plus lines deleted">+/-</th>
                 <th class="sortable" data-sort="net">Net</th>
                 <th class="sortable" data-sort="cumulative">Cumulative</th>
-                <th class="sortable" data-sort="tokens" title="Tokens attributed to the commit: those tied to its own session, plus its share of the rest of its agent's day, split by lines changed among the commits that credit each model. For a day nobody measured, an estimate from the lines changed.">Tokens</th>
+                <th class="sortable" data-sort="tokens">Tokens</th>
             </tr></thead>
             <tbody id="allCommitsBody"></tbody>
         </table>
@@ -2097,20 +2097,31 @@ function resetMainZoom() {
     function sinceText(s) {
         return 'from ' + FMT.date(s.coverage_start) + (s.top_model ? ', mostly ' + s.top_model : '') + '. ';
     }
-    // Method 3 estimates each commit at its own agent's rate; earlier output
-    // estimated every commit of a source at the one rate it shows.
+    // Method 3 estimates each commit at the rate of the name its trailer
+    // gives; earlier output estimated every commit of a source at the one
+    // rate it shows.
     var perAgent = T.method >= 3;
+    // Under method 3 a commit gets the tokens tied to its session whatever
+    // its trailer says. Only Claude Code's records hold ties.
+    var tiedReach = function(s) { return perAgent && s.key === 'claude-code' && T.tied_tokens > 0; };
     function detailText(s) {
         var text = RETENTION_DAYS[s.key] ? s.label + ' keeps its logs for about ' + fmt(RETENTION_DAYS[s.key]) + ' days. ' : '';
         if (s.ratio && perAgent) {
-            return text + 'Its earlier days are estimated commit by commit, at the tokens per line changed that the commits ' +
-                'crediting the same agent were given on its measured days, or, for an agent given none there, its model ' +
-                'family\u2019s rate, else the rate across them all: ' + fmt(Math.round(s.ratio)) + ' tokens per line changed. ' +
-                'Each is calibrated only on the measured window, so months on other models or context sizes can be over- or understated. ';
+            return text + 'Its earlier days are estimated commit by commit, each at the tokens per line changed that the commits ' +
+                'giving the same name in their trailer were given on its measured days, or, for a name given none there, at the ' +
+                'rate of its model family, else at the rate across all its commits. Every rate is scaled so that the rate across ' +
+                'all its commits is its measured tokens over the lines they changed on those days: ' + fmt(Math.round(s.ratio)) +
+                ' tokens per line changed. Each is calibrated only on the measured window, so months on other models or context ' +
+                'sizes can be over- or understated. ';
         }
         if (s.ratio) {
             return text + 'Its earlier days are estimated at ' + fmt(Math.round(s.ratio)) + ' tokens per line changed in commits credited to ' +
                 s.label + ', calibrated only on its measured window, so months on other models or context sizes can be over- or understated. ';
+        }
+        if (tiedReach(s)) {
+            return text + 'No commit credited to ' + s.label + ' changed a line on those days, so only the tokens tied to a ' +
+                'commit\u2019s own session reach a commit, and no earlier day is estimated for it. ' +
+                (TRAILER_HINT[s.key] ? TRAILER_HINT[s.key] + ' ' : '');
         }
         return text + 'No commit credited to ' + s.label + ' changed a line on those days, so its tokens land on no commit and ' +
             'no earlier day is estimated for it. ' + (TRAILER_HINT[s.key] ? TRAILER_HINT[s.key] + ' ' : '');
@@ -2308,6 +2319,18 @@ function resetMainZoom() {
             if (th.getAttribute('data-sort') === 'tokens') headRow.removeChild(th);
         });
         colgroup.removeChild(colgroup.children[colgroup.children.length - 1]);
+    } else {
+        // What the Tokens header says a commit's tokens are follows the method
+        // the output was written under (analyse.METHOD).
+        var tokensTitle = SUMMARY.tokens.method >= 3
+            ? 'Tokens attributed to the commit: those tied to its own session, plus its share of the rest of its agent\'s ' +
+              'day, split by lines changed among the commits that credit each model, or among all of them when none does. ' +
+              'For a day nobody measured, an estimate from the lines changed.'
+            : 'Tokens attributed to the commit: its agent\'s measured or estimated total for the UTC day the commit was ' +
+              'made on, split across that agent\'s commits of that day by lines changed';
+        Array.prototype.slice.call(headRow.children).forEach(function(th) {
+            if (th.getAttribute('data-sort') === 'tokens') th.title = tokensTitle;
+        });
     }
     // Fixed columns: expander, Date, SHA, Commit, Agent, +/-, Net, Cumulative and, with token data, Tokens.
 

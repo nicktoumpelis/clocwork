@@ -1784,6 +1784,28 @@ class TestReview(unittest.TestCase):
                                  ["archive", "effort", "writes", "commits", "measured", "lifetime", "unpriced"])
                 self.assertEqual(dict(rows)["commits"], text)
 
+    def test_estimated_tokens_no_price_covers_end_the_unpriced_row(self):
+        tokens = an.token_summary(self.ARCHIVE, [])
+        rows = dict(an.review_rows(self.PREVIOUS, dict(tokens, unpriced_estimated_tokens=1_234_567), self.ARCHIVE))
+        self.assertEqual(rows["unpriced"], "7 -> 0 tokens, and 1,234,567 estimated")
+        self.assertEqual(tokens["unpriced_estimated_tokens"], 0)                     # none in the archive itself
+        self.assertEqual(dict(an.review_rows(self.PREVIOUS, tokens, self.ARCHIVE))["unpriced"], "7 -> 0 tokens")
+
+    def test_an_estimate_for_a_model_no_price_covers_is_reviewed_as_unpriced(self):
+        # Sonnet 3.7's commit of 2026-08-06 is given that day's 1,200 tokens, so its 20 lines of 2026-08-01, a day
+        # nobody measured, are estimated at its own rate, 120 a line, under claude-3-7-sonnet, which the price table
+        # does not know: 2,400 estimated tokens no price covers, beside the 1,200 measured ones.
+        records = {}
+        tu.record(records, "2026-08-06", "claude-3-7-sonnet-20250219",
+                  {"input": 200, "output": 400, "cache_read": 600, "cache_write": 0})
+        archive = {date: {"claude-code": record} for date, record in records.items()}
+        results = [commit_result(0, "2026-08-06", "Claude Sonnet 3.7", 10),
+                   commit_result(1, "2026-08-01", "Claude Sonnet 3.7", 20)]
+        tokens = an.token_summary(archive, results)
+        self.assertEqual((tokens["estimated_total"], tokens["unpriced_estimated_tokens"]), (2400, 2400))
+        self.assertEqual(dict(an.review_rows(self.PREVIOUS, tokens, archive))["unpriced"],
+                         "7 -> 1,200 tokens, and 2,400 estimated")
+
     def test_no_commit_tied_is_no_commits_row(self):
         tokens = an.token_summary(self.ARCHIVE, [])
         self.assertEqual((tokens["tied_commits"], tokens["tied_tokens"]), (0, 0))      # the archive holds no tie
