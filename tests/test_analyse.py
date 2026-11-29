@@ -371,8 +371,9 @@ class TestInputs(unittest.TestCase):
             fx.make_polyglot_repo(d)
             archive = os.path.join(d, "t.json")
             with open(archive, "w") as f:
-                json.dump({"version": 2, "days": {"2025-02-03": {"claude-code": {"turns": 1, "models": {
-                    "claude-opus-4-6": {"input": 0, "output": 70, "cache_read": 0, "cache_write": 0}}}}}}, f)
+                json.dump({"version": 3, "days": {"2025-02-03": {"claude-code": {"turns": 1, "models": {
+                    "claude-opus-4-6": {"unrecorded": {
+                        "turns": 1, "input": 0, "output": 70, "cache_read": 0, "cache_write": 0}}}}}}}, f)
             rec = Recorder()
             data = an.analyse(d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), archive, report=rec)
             tokens = {c["agent"]: c["tokens"] for c in data["commits"] if c["agent"]}
@@ -512,8 +513,8 @@ class TestTokenSummary(unittest.TestCase):
         ]
 
     def archive(self):
-        return {"2026-08-06": {"claude-code": {"turns": 3, "models": {"claude-opus-5": {
-            "input": 0, "output": 500, "cache_read": 4500, "cache_write": 0}}}}}
+        return {"2026-08-06": {"claude-code": {"turns": 3, "models": {"claude-opus-5": {"unrecorded": {
+            "turns": 3, "input": 0, "output": 500, "cache_read": 4500, "cache_write": 0}}}}}}
 
     def test_ratio_is_measured_tokens_over_covered_ai_churn(self):
         t = an.token_summary(self.archive(), self.results())
@@ -585,9 +586,9 @@ class TestEnergyEstimate(unittest.TestCase):
     """
 
     def archive(self, output, cache_read, cache_write, input_=0):
-        return {"2026-08-06": {"claude-code": {"turns": 1, "models": {"claude-opus-5": {
-            "input": input_, "output": output,
-            "cache_read": cache_read, "cache_write": cache_write}}}}}
+        return {"2026-08-06": {"claude-code": {"turns": 1, "models": {"claude-opus-5": {"unrecorded": {
+            "turns": 1, "input": input_, "output": output,
+            "cache_read": cache_read, "cache_write": cache_write}}}}}}
 
     def results(self):
         # 100 AI lines on the archived day, so ratio == measured_total / 100.
@@ -674,11 +675,27 @@ class TestTokensByCommit(unittest.TestCase):
 class TestCostEstimate(unittest.TestCase):
     """Measured counters priced per model at API list prices."""
 
+    PRICED = ("input", "cache_write", "cache_read", "output")
+
     @staticmethod
-    def archive(model, **counters):
-        c = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-        c.update(counters)
-        return {"2026-08-06": {"turns": 1, "models": {model: c}}}
+    def archive(model, effort="unrecorded", date="2026-08-06", **counters):
+        """One source's archive of one day with one bucket; `counters` may carry
+        the cache-write lifetimes (write_5m, write_1h) beside the four."""
+        bucket = {"turns": 1, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+        bucket.update(counters)
+        return {date: {"turns": 1, "models": {model: {effort: bucket}}}}
+
+    def assertPricedBy(self, model, key, date=""):
+        """`model` resolves to the price table's row `key` (None: to no row,
+        and so to no price). The key is pinned, not only the four prices it
+        stands for: rows that cost the same would otherwise stand in for each
+        other. price_for adds a key of its own to the stored row's four."""
+        self.assertEqual(an.price_key(model), key)
+        price = an.price_for(model, date)
+        if key is None:
+            self.assertIsNone(price)
+        else:
+            self.assertEqual({k: price[k] for k in self.PRICED}, an.PRICE_USD_PER_MTOK[key])
 
     def test_each_counter_at_its_own_rate(self):
         # Opus 5: $5 input, $10 one-hour cache write, $0.50 cache read, $25 output per MTok.
@@ -763,25 +780,157 @@ class TestCostEstimate(unittest.TestCase):
                 self.assertEqual(tuple(price[k] for k in ("input", "cache_write", "cache_read", "output")), row)
 
     def test_the_claude_5_generation_is_priced_at_its_list_prices(self):
-        # platform.claude.com/docs/en/about-claude/pricing, read 2026-09-29.
+        # platform.claude.com/docs/en/about-claude/pricing, read 2026-11-28.
         # Input, one-hour cache write, cache hit, output. Cache hits are 0.1x
-        # input except on Fable 5.1 and Mythos 5.1 (0.025x) and Opus 5.5
-        # (0.05x), so no single rule derives every row from its input price.
+        # input except on Fable and Mythos 5.1 and 5.2 (0.025x) and on Opus 5.5
+        # and Sonnet 5.5 (0.05x), so no single rule derives every row from
+        # its input price.
         fable_5_1, fable_5 = (10, 20, 0.25, 50), (10, 20, 1, 50)
         for model, row in (("claude-fable-5-1", fable_5_1), ("claude-mythos-5-1", fable_5_1),
                            ("claude-fable-5", fable_5), ("claude-mythos-5", fable_5),
                            ("claude-opus-5-5", (4, 8, 0.2, 20)), ("claude-opus-5", (5, 10, 0.5, 25)),
-                           ("claude-sonnet-5-5", (2, 4, 0.2, 10)), ("claude-sonnet-5", (2, 4, 0.2, 10)),
+                           ("claude-sonnet-5-5", (2, 4, 0.1, 10)), ("claude-sonnet-5", (2, 4, 0.2, 10)),
                            ("claude-opus-5-5[1m]", (4, 8, 0.2, 20))):
             with self.subTest(model=model):
                 price = an.price_for(model)
                 self.assertIsNotNone(price)
                 self.assertEqual(tuple(price[k] for k in ("input", "cache_write", "cache_read", "output")), row)
 
+    def test_the_claude_5_point_releases_have_rows_of_their_own(self):
+        # The same page: Fable 5.2 and Mythos 5.2 cost less than 5.1, and Haiku 5.5
+        # (at its tier for prompts up to 100,000 tokens) has a row at all.
+        for model, row in (("claude-fable-5-2", (8, 16, 0.2, 40)), ("claude-mythos-5-2", (8, 16, 0.2, 40)),
+                           ("claude-sonnet-5-5", (2, 4, 0.1, 10)), ("claude-haiku-5-5", (0.1, 0.2, 0.01, 0.5)),
+                           ("claude-fable-5-1", (10, 20, 0.25, 50)), ("claude-fable-5", (10, 20, 1, 50))):
+            with self.subTest(model=model):
+                price = an.price_for(model, "2026-11-28")
+                self.assertIsNotNone(price)
+                self.assertEqual(tuple(price[k] for k in self.PRICED), row)
+
+    def test_a_five_minute_write_costs_less_on_claude_and_the_same_elsewhere(self):
+        self.assertEqual(an.price_for("claude-opus-5")["cache_write_5m"], 6.25)
+        for model in ("gpt-5.6-sol", "gpt-5.5", "gemini-2.5-pro"):
+            with self.subTest(model=model):
+                self.assertEqual(an.price_for(model)["cache_write_5m"], an.price_for(model)["cache_write"])
+
+    def test_every_claude_row_has_the_pages_five_minute_write_price(self):
+        # The page's 5-minute column (1.25x input on every row), by model id.
+        for model, five_minute in (("claude-fable-5-2", 10), ("claude-mythos-5-2", 10),
+                                   ("claude-fable-5-1", 12.5), ("claude-fable-5", 12.5),
+                                   ("claude-opus-5-5", 5), ("claude-opus-5", 6.25), ("claude-opus-4-8", 6.25),
+                                   ("claude-opus-4-1", 18.75), ("claude-opus-4", 18.75),
+                                   ("claude-sonnet-5-5", 2.5), ("claude-sonnet-5", 2.5), ("claude-sonnet-4-6", 3.75),
+                                   ("claude-haiku-5-5", 0.125), ("claude-haiku-4-5", 1.25),
+                                   # however the provider spells the id
+                                   ("us.anthropic.claude-opus-4-1-20250805-v1:0", 18.75),
+                                   ("anthropic/claude-sonnet-4.5", 3.75), ("claude-opus-5[1m]", 6.25)):
+            with self.subTest(model=model):
+                self.assertAlmostEqual(an.price_for(model)["cache_write_5m"], five_minute)
+
+    def test_a_five_minute_write_follows_the_row_in_force_on_the_date(self):
+        # gemini-3.7-flash's prices rise on 2027-01-01, and Gemini has no 5-minute write.
+        self.assertEqual(an.price_for("gemini-3.7-flash", "2026-12-31")["cache_write_5m"], 0.75)
+        self.assertEqual(an.price_for("gemini-3.7-flash", "2027-01-01")["cache_write_5m"], 1.5)
+
+    def test_price_for_leaves_the_stored_rows_alone(self):
+        # A row that price_for added a key to, or handed out as it is, would show here.
+        stored = list(an.PRICE_USD_PER_MTOK.items()) + [
+            (key, row) for key, later in an.PRICE_CHANGES.items() for _, row in later]
+        for key, row in stored:
+            with self.subTest(row=key):
+                self.assertIsNot(an.price_for(key, "2099-01-01"), row)
+                self.assertIsNot(an.price_for(key), row)
+        for key, row in stored:
+            with self.subTest(row=key):
+                self.assertEqual(set(row), set(self.PRICED))
+
+    def test_family_is_the_id_before_its_version(self):
+        self.assertEqual({an.family(m) for m in ("claude-opus-5-5", "claude-opus-4-8",
+                                                 "us.anthropic.claude-opus-4-1-20250805-v1:0")}, {"claude-opus"})
+        self.assertEqual(an.family("anthropic/claude-haiku-4.5"), "claude-haiku")
+        self.assertEqual(an.family("gpt-5.6-sol"), "gpt")
+        self.assertEqual(an.family("gemini-2.5-pro"), "gemini")
+        self.assertEqual(an.family("mystery"), "mystery")
+
+    def test_recorded_lifetimes_are_priced_each_at_their_own_rate(self):
+        # Opus 5: $5 input, so $6.25 for a 5-minute write and $10 for a 1-hour one.
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 0.4 * 6.25 + 0.6 * 10)
+
+    def test_writes_with_no_recorded_lifetime_follow_the_models_recorded_share(self):
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        a |= self.archive("claude-opus-5", date="2026-08-07", cache_write=1_000_000)
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 2 * 8.5)
+
+    def test_a_model_with_none_recorded_follows_its_family_then_the_source(self):
+        # Day 1: claude-opus-5 has 400,000 5-minute and 600,000 1-hour writes recorded, and
+        # claude-sonnet-5 1,000,000 recorded as 5-minute. Day 2 adds one bucket of 1,000,000
+        # writes with no lifetime, which records nothing and so leaves every share as it was.
+        day_one = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        day_one["2026-08-06"]["models"] |= self.archive(
+            "claude-sonnet-5", cache_write=1_000_000, write_5m=1_000_000)["2026-08-06"]["models"]
+        base = an.cost_estimate(day_one)["measured_usd"]
+        self.assertAlmostEqual(base, (0.4 * 6.25 + 0.6 * 10) + 2.5)             # sonnet's 1M at $2.50
+
+        # claude-opus-4-8 has no writes recorded, its family (claude-opus) 400,000 of 1,000,000: $5
+        # input, so 0.4 * $6.25 + 0.6 * $10. The source's own share would give 0.7 * 6.25 + 0.3 * 10.
+        opus = an.cost_estimate(day_one | self.archive("claude-opus-4-8", date="2026-08-07", cache_write=1_000_000))
+        self.assertAlmostEqual(opus["measured_usd"] - base, 0.4 * 6.25 + 0.6 * 10)
+
+        # claude-haiku-4-5 has no family recorded either, so it takes the source's: 1,400,000 of
+        # 2,000,000, 0.7. $1 input, so 0.7 * $1.25 + 0.3 * $2.
+        haiku = an.cost_estimate(day_one | self.archive("claude-haiku-4-5", date="2026-08-07", cache_write=1_000_000))
+        self.assertAlmostEqual(haiku["measured_usd"] - base, 0.7 * 1.25 + 0.3 * 2)
+
+    def test_the_share_of_a_model_the_archive_does_not_hold_falls_through_like_any_other(self):
+        # claude-opus-5 recorded 400,000 of 1,000,000 as 5-minute; gpt-5.6-sol all 1-hour.
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        a["2026-08-06"]["models"] |= self.archive(
+            "gpt-5.6-sol", cache_write=1_000_000, write_1h=1_000_000)["2026-08-06"]["models"]
+        share = an.five_minute_shares(a)
+        self.assertAlmostEqual(share("claude-opus-4-8"), 0.4)       # its family's
+        self.assertAlmostEqual(share("claude-haiku-4-5"), 0.2)      # no family held: the source's
+        self.assertEqual(an.five_minute_shares({})("claude-opus-5"), 0.0)
+
+    def test_a_models_own_share_wins_over_its_familys_however_the_id_is_spelled(self):
+        # claude-opus-5 recorded 0.4 5-minute; claude-opus-4-8 recorded all 1-hour, so the family's is 0.2.
+        day_one = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=400_000, write_1h=600_000)
+        day_one["2026-08-06"]["models"] |= self.archive(
+            "claude-opus-4-8", cache_write=1_000_000, write_1h=1_000_000)["2026-08-06"]["models"]
+        base = an.cost_estimate(day_one)["measured_usd"]
+        self.assertAlmostEqual(base, (0.4 * 6.25 + 0.6 * 10) + 10)
+        for model in ("claude-opus-5", "anthropic/claude-opus-5", "claude-opus-5[1m]"):
+            with self.subTest(model=model):
+                cost = an.cost_estimate(day_one | self.archive(model, date="2026-08-07", cache_write=1_000_000))
+                self.assertAlmostEqual(cost["measured_usd"] - base, 0.4 * 6.25 + 0.6 * 10)       # not 0.2 * 6.25 + 0.8 * 10
+
+    def test_a_bucket_half_recorded_fills_only_its_other_half(self):
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=500_000)
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 6.25)        # share 1.0: the other half is 5-minute too
+
+    def test_with_no_lifetime_recorded_anywhere_writes_cost_the_one_hour_rate(self):
+        self.assertAlmostEqual(an.cost_estimate(self.archive("claude-opus-5", cache_write=1_000_000))["measured_usd"], 10)
+
+    def test_the_share_reads_the_efforts_and_days_of_the_one_model(self):
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=1_000_000)
+        a |= self.archive("claude-opus-5", "low", date="2026-08-07", cache_write=1_000_000, write_1h=1_000_000)
+        a |= self.archive("claude-opus-5", "max", date="2026-08-08", cache_write=2_000_000)
+        # Half of the recorded 2,000,000 are 5-minute: 6.25 + 10 + 2 * (0.5 * 6.25 + 0.5 * 10).
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 6.25 + 10 + 2 * 8.125)
+
+    def test_writes_cost_the_same_whatever_their_lifetime_off_claude(self):
+        a = self.archive("claude-opus-5", "high", cache_write=1_000_000, write_5m=1_000_000)
+        a |= self.archive("gpt-5.6-sol", date="2026-08-07", cache_write=1_000_000)
+        self.assertAlmostEqual(an.cost_estimate(a)["measured_usd"], 6.25 + 5)       # gpt-5.6-sol: $5 a write
+
+    def test_an_unpriced_model_reports_its_four_counters_not_its_lifetimes(self):
+        a = self.archive("claude-mystery-9", cache_write=1000, write_5m=400, write_1h=600, output=100)
+        self.assertEqual(an.cost_estimate(a), {"measured_usd": 0.0, "unpriced_tokens": 1100})
+
     def test_each_variant_resolves_to_its_own_row(self):
         for model, row in self.VARIANTS:
             with self.subTest(model=model):
-                self.assertIs(an.price_for(model), an.PRICE_USD_PER_MTOK[row] if row else None)
+                self.assertPricedBy(model, row)
 
     # Ids as a provider or a router spells them, and the row each is priced by.
     # The spelling goes; the rule that a variant word never falls back to its
@@ -827,7 +976,7 @@ class TestCostEstimate(unittest.TestCase):
     def test_provider_spellings_resolve_to_the_bare_models_row(self):
         for model, row in self.PROVIDER_IDS:
             with self.subTest(model=model):
-                self.assertIs(an.price_for(model), an.PRICE_USD_PER_MTOK[row] if row else None)
+                self.assertPricedBy(model, row)
 
     def test_a_provider_spelling_is_priced_on_the_date_like_the_bare_id(self):
         self.assertEqual(an.price_for("google/gemini-3.7-flash", "2027-01-01")["cache_read"], 0.15)
@@ -860,7 +1009,7 @@ class TestCostEstimate(unittest.TestCase):
         self.assertAlmostEqual(an.cost_estimate(after)["measured_usd"], 1.50 + 7.50)
         self.assertEqual(an.price_for("gemini-3.7-flash", "2026-12-31")["cache_read"], 0.075)
         self.assertEqual(an.price_for("gemini-3.7-flash", "2027-01-01")["cache_read"], 0.15)
-        self.assertIs(an.price_for("gemini-3.5-flash", "2027-06-01"), an.PRICE_USD_PER_MTOK["gemini-3.5-flash"])
+        self.assertPricedBy("gemini-3.5-flash", "gemini-3.5-flash", "2027-06-01")
 
     def test_empty_archive_costs_nothing(self):
         self.assertEqual(an.cost_estimate({}), {"measured_usd": 0.0, "unpriced_tokens": 0})
@@ -871,7 +1020,8 @@ class TestPerSource(unittest.TestCase):
 
     @staticmethod
     def entry(output, model="claude-opus-5"):
-        return {"turns": 1, "models": {model: {"input": 0, "output": output, "cache_read": 0, "cache_write": 0}}}
+        return {"turns": 1, "models": {model: {"unrecorded": {
+            "turns": 1, "input": 0, "output": output, "cache_read": 0, "cache_write": 0}}}}
 
     @staticmethod
     def row(index, date, agent, lines):
@@ -960,8 +1110,8 @@ class TestPerSource(unittest.TestCase):
 
     def test_a_source_is_summarised_on_its_own(self):
         archive, results = self.probe()
-        archive["2026-09-01"]["claude-code"]["models"]["claude-fable-5-1"] = {
-            "input": 0, "output": 10, "cache_read": 0, "cache_write": 0}
+        archive["2026-09-01"]["claude-code"]["models"]["claude-fable-5-1"] = {"unrecorded": {
+            "turns": 1, "input": 0, "output": 10, "cache_read": 0, "cache_write": 0}}
         t = an.token_summary(archive, results)
         self.assertEqual(t["sources"], [{
             "key": "claude-code", "label": "Claude Code", "measured_total": 1010, "measured_days": 1,
@@ -1019,3 +1169,247 @@ class TestPerSource(unittest.TestCase):
         # stays the rate the estimates were actually made at.
         self.assertEqual(t["ratio"], 20.0)
         self.assertEqual(an.tokens_by_commit(t["sources"], results), {0: 1000})
+
+
+def a_review_archive():
+    """Two days of Claude Code: the first a record converted from version 2
+    (unrecorded, 1,000 tokens, 400 of them cache writes), the second recorded
+    at "high" (3,000 tokens, 600 of them cache writes: 200 kept five minutes
+    and 400 an hour)."""
+    days = {}
+    tu.record(days, "2026-08-05", "claude-opus-5",
+              {"input": 100, "output": 200, "cache_read": 300, "cache_write": 400})
+    tu.record(days, "2026-08-06", "claude-opus-5",
+              {"input": 500, "output": 900, "cache_read": 1000, "cache_write": 600, "write_5m": 200, "write_1h": 400},
+              effort="high")
+    return {date: {"claude-code": record} for date, record in days.items()}
+
+
+class TestReview(unittest.TestCase):
+    ARCHIVE = a_review_archive()
+    PREVIOUS = {"measured_total": 4000, "cost_usd": 12.5, "lifetime_cost_usd": 20.0, "unpriced_tokens": 7}
+
+    def test_rows(self):
+        tokens = an.token_summary(self.ARCHIVE, [])
+        rows = dict(an.review_rows(self.PREVIOUS, tokens, self.ARCHIVE, kept="token_usage.v2.json"))
+        self.assertEqual(rows["archive"],
+                         "2 days, 4,000 tokens (unchanged); the version 2 archive is kept as token_usage.v2.json")
+        self.assertEqual(rows["effort"], "recorded for 1 of 2 days, 75.0% of tokens")
+        self.assertEqual(rows["writes"], "cache lifetime recorded for 60.0% of cache-write tokens")
+        self.assertEqual(rows["measured"], f"$12.50 -> ${tokens['cost_usd']:,.2f}")
+        self.assertEqual(rows["lifetime"], f"$20.00 -> ${tokens['lifetime_cost_usd']:,.2f}")
+        self.assertEqual(rows["unpriced"], "7 -> 0 tokens")
+        self.assertEqual(list(rows), ["archive", "effort", "writes", "measured", "lifetime", "unpriced"])
+        self.assertGreater(tokens["cost_usd"], 0)       # the new figure is a price, not a placeholder
+
+    def test_a_changed_total_is_shown_and_no_kept_copy_is_not_mentioned(self):
+        rows = dict(an.review_rows(dict(self.PREVIOUS, measured_total=3900),
+                                   an.token_summary(self.ARCHIVE, []), self.ARCHIVE))
+        self.assertEqual(rows["archive"], "2 days, 4,000 tokens (was 3,900)")
+
+    def test_dollars_and_counts_are_grouped_by_thousands(self):
+        previous = {"measured_total": 4200, "cost_usd": 41203.11, "lifetime_cost_usd": 50912.40,
+                    "unpriced_tokens": 1234567}
+        tokens = dict(an.token_summary(self.ARCHIVE, []), measured_total=4200, measured_days=40,
+                      cost_usd=31406.774, lifetime_cost_usd=38811.02, unpriced_tokens=0)
+        rows = dict(an.review_rows(previous, tokens, self.ARCHIVE))
+        self.assertEqual(rows["archive"], "40 days, 4,200 tokens (unchanged)")
+        self.assertEqual(rows["measured"], "$41,203.11 -> $31,406.77")
+        self.assertEqual(rows["lifetime"], "$50,912.40 -> $38,811.02")
+        self.assertEqual(rows["unpriced"], "1,234,567 -> 0 tokens")
+
+    def test_an_archive_with_nothing_recorded_says_so_without_dividing_by_zero(self):
+        rows = dict(an.review_rows(self.PREVIOUS, an.token_summary({}, []), {}))
+        self.assertEqual(rows["archive"], "0 days, 0 tokens (was 4,000)")
+        self.assertEqual(rows["effort"], "recorded for 0 of 0 days, 0.0% of tokens")
+        self.assertEqual(rows["writes"], "no cache writes")
+
+    def test_one_day_is_not_plural(self):
+        archive = {"2026-08-06": self.ARCHIVE["2026-08-06"]}
+        rows = dict(an.review_rows(self.PREVIOUS, an.token_summary(archive, []), archive))
+        self.assertTrue(rows["archive"].startswith("1 day, 3,000 tokens"), rows["archive"])
+        self.assertEqual(rows["effort"], "recorded for 1 of 1 day, 100.0% of tokens")
+
+    def test_a_record_without_tokens_is_not_a_day(self):
+        # token_summary leaves such a record out of measured_days, so the
+        # review's "of Y days" must too, or X could exceed Y.
+        archive = dict(self.ARCHIVE)
+        empty = {}
+        tu.record(empty, "2026-08-07", "claude-opus-5", tu.empty_counts(), effort="high")
+        archive["2026-08-07"] = {"claude-code": empty["2026-08-07"]}
+        tokens = an.token_summary(archive, [])
+        self.assertEqual(tokens["measured_days"], 2)
+        self.assertEqual(dict(an.review_rows(self.PREVIOUS, tokens, archive))["effort"],
+                         "recorded for 1 of 2 days, 75.0% of tokens")
+
+    def test_lifetimes_count_over_every_source_and_model(self):
+        archive = dict(self.ARCHIVE)
+        more = {}
+        tu.record(more, "2026-08-06", "gpt-5", {"input": 0, "output": 0, "cache_read": 0, "cache_write": 1000})
+        archive["2026-08-06"] = dict(archive["2026-08-06"], codex=more["2026-08-06"])
+        rows = dict(an.review_rows(self.PREVIOUS, an.token_summary(archive, []), archive))
+        # 600 of 2,000 cache-write tokens have a lifetime; the other source's
+        # 1,000 tokens, on a day that already has an effort, are unrecorded.
+        self.assertEqual(rows["writes"], "cache lifetime recorded for 30.0% of cache-write tokens")
+        self.assertEqual(rows["effort"], "recorded for 1 of 2 days, 60.0% of tokens")
+
+    def test_figures_that_are_not_numbers_read_as_zero(self):
+        tokens = an.token_summary(self.ARCHIVE, [])
+        for previous in ({}, {"measured_total": "4000", "cost_usd": None, "lifetime_cost_usd": [], "unpriced_tokens": True},
+                         {"measured_total": float("nan"), "cost_usd": float("inf"), "unpriced_tokens": {}}):
+            with self.subTest(previous=previous):
+                rows = dict(an.review_rows(previous, tokens, self.ARCHIVE))
+                self.assertEqual(rows["archive"], "2 days, 4,000 tokens (was 0)")
+                self.assertEqual(rows["measured"], f"$0.00 -> ${tokens['cost_usd']:,.2f}")
+                self.assertEqual(rows["lifetime"], f"$0.00 -> ${tokens['lifetime_cost_usd']:,.2f}")
+                self.assertEqual(rows["unpriced"], "0 -> 0 tokens")
+
+    def test_previous_tokens_of_a_missing_or_broken_output_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(an.previous_tokens(os.path.join(d, "absent.json")))
+            self.assertIsNone(an.previous_tokens(d))                       # a directory
+            for name, text in (("empty", ""), ("truncated", "{"), ("a list", "[]"), ("a string", '"x"'),
+                               ("no tokens", '{"summary": {}}'), ("no summary", "{}"),
+                               ("summary not a dict", '{"summary": []}'), ("tokens not a dict", '{"summary": {"tokens": 5}}'),
+                               ("tokens a list", '{"summary": {"tokens": []}}'), ("null", "null")):
+                with self.subTest(name):
+                    path = os.path.join(d, name.replace(" ", "-") + ".json")
+                    with open(path, "w") as f:
+                        f.write(text)
+                    self.assertIsNone(an.previous_tokens(path))
+            with open(os.path.join(d, "bytes.json"), "wb") as f:
+                f.write(b"\xff\xfe\x00{")
+            self.assertIsNone(an.previous_tokens(os.path.join(d, "bytes.json")))
+            with open(os.path.join(d, "deep.json"), "w") as f:
+                f.write("[" * 200_000)                          # nested past what the parser will follow
+            self.assertIsNone(an.previous_tokens(os.path.join(d, "deep.json")))
+
+    def test_previous_tokens_of_a_good_output_is_its_tokens_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "full_commit_data.json")
+            with open(path, "w") as f:
+                json.dump({"commits": [], "summary": {"tokens": self.PREVIOUS}}, f)
+            self.assertEqual(an.previous_tokens(path), self.PREVIOUS)
+
+    def test_the_summary_carries_the_method(self):
+        self.assertEqual(an.METHOD, 2)
+        self.assertEqual(an.token_summary({}, [])["method"], 2)
+        self.assertEqual(an.token_summary(self.ARCHIVE, [])["method"], 2)
+
+    def test_a_review_is_due_for_an_older_method_with_tokens_on_either_side(self):
+        measured, none = {"measured_total": 4000}, {"measured_total": 0}
+        for name, previous, tokens, due in (
+                ("method absent reads as 1", measured, measured, True),
+                ("method 1", dict(measured, method=1), measured, True),
+                ("tokens only now", dict(none, method=1), measured, True),
+                ("tokens only before", dict(measured, method=1), none, True),
+                ("none on either side", dict(none, method=1), none, False),
+                ("figures missing, none now", {}, none, False),
+                ("same method", dict(measured, method=2), measured, False),
+                ("a newer method", dict(measured, method=3), measured, False),
+                ("no previous output", None, measured, False),
+                ("method not a number reads as 1", dict(measured, method="two"), measured, True),
+                ("measured_total not a number, tokens now", {"measured_total": "x"}, measured, True)):
+            with self.subTest(name):
+                self.assertEqual(an.review_due(previous, tokens), due)
+
+    def test_the_newest_kept_archive_is_found_by_the_name_a_save_gives_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            archive = os.path.join(d, "token_usage.json")
+            self.assertIsNone(an.kept_archive(archive))
+            self.assertIsNone(an.kept_archive(os.path.join(d, "absent", "token_usage.json")))
+            for name in ("token_usage.json", "token_usage.v2.json.bak", "token_usage.vX.json", "other.v9.json",
+                         "token_usage.v2.txt", "xtoken_usage.v8.json"):
+                open(os.path.join(d, name), "w").close()
+            self.assertIsNone(an.kept_archive(archive))
+            for version in (1, 10, 2):
+                open(tu.kept_copy(archive, version), "w").close()
+            # 10 beats 2 as a number, not as text.
+            self.assertEqual(an.kept_archive(archive), "token_usage.v10.json")
+
+
+@unittest.skipUnless(HAVE_CLOC, "cloc not installed")
+class TestReviewOnRun(unittest.TestCase):
+    """analyse() reads the output it is about to replace, and says what the
+    new method changed once."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = os.path.realpath(self.tmp.name)
+        self.repo = os.path.join(root, "MyApp")
+        os.makedirs(self.repo)
+        fx.make_repo(self.repo)
+        self.ws = os.path.join(root, "MyApp-stats")
+        os.makedirs(self.ws)
+        self.out = os.path.join(self.ws, "full_commit_data.json")
+        self.cache = os.path.join(root, "cache.json")
+        self.archive = os.path.join(self.ws, "token_usage.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_analyse(self):
+        report = Recorder()
+        data = an.analyse(self.repo, self.out, self.cache, self.archive, report=report)
+        return data, report.of("review")
+
+    def old_output(self, **changes):
+        """The output on disk, as a release before the method was written it,
+        its tokens block changed by `changes`."""
+        with open(self.out) as f:
+            data = json.load(f)
+        tokens = data["summary"]["tokens"]
+        del tokens["method"]
+        tokens.update(changes)
+        with open(self.out, "w") as f:
+            json.dump(data, f)
+
+    def test_the_first_run_over_an_older_output_reviews_once(self):
+        tu.save(self.archive, a_review_archive())
+        data, reviews = self.run_analyse()
+        self.assertEqual((data["summary"]["tokens"]["method"], reviews), (2, []))     # no output before this one
+        self.old_output(cost_usd=1.5, measured_total=3900)
+        open(tu.kept_copy(self.archive, 2), "w").close()
+        data, reviews = self.run_analyse()
+        self.assertEqual(len(reviews), 1)
+        title, rows = reviews[0]
+        self.assertEqual(title, "Token review (method 1 -> 2)")
+        rows = dict(rows)
+        self.assertEqual(rows["archive"],
+                         "2 days, 4,000 tokens (was 3,900); the version 2 archive is kept as token_usage.v2.json")
+        self.assertEqual(rows["measured"], f"$1.50 -> ${data['summary']['tokens']['cost_usd']:,.2f}")
+        self.assertEqual(data["summary"]["tokens"]["method"], 2)
+        self.assertEqual(self.run_analyse()[1], [])                                  # the output now says method 2
+
+    def test_no_tokens_on_either_side_is_no_review(self):
+        self.run_analyse()
+        self.old_output()
+        self.assertEqual(self.run_analyse()[1], [])
+
+    def test_tokens_that_vanished_still_get_a_review(self):
+        tu.save(self.archive, a_review_archive())
+        self.run_analyse()
+        self.old_output()
+        os.remove(self.archive)
+        reviews = self.run_analyse()[1]
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(dict(reviews[0][1])["archive"], "0 days, 0 tokens (was 4,000)")
+
+    def test_an_output_that_cannot_be_read_is_no_review_and_no_failure(self):
+        tu.save(self.archive, a_review_archive())
+        self.run_analyse()
+        for name, text in (("empty", ""), ("truncated", "{"), ("a list", "[]"),
+                           ("tokens a list", '{"summary": {"tokens": []}}')):
+            with self.subTest(name):
+                with open(self.out, "w") as f:
+                    f.write(text)
+                data, reviews = self.run_analyse()
+                self.assertEqual((data["summary"]["tokens"]["method"], reviews), (2, []))
+
+    def test_figures_stored_as_text_in_an_older_output_do_not_stop_the_run(self):
+        tu.save(self.archive, a_review_archive())
+        self.run_analyse()
+        self.old_output(measured_total="4000", cost_usd="1.5", lifetime_cost_usd=None, unpriced_tokens=[])
+        reviews = self.run_analyse()[1]
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(dict(reviews[0][1])["archive"], "2 days, 4,000 tokens (was 0)")

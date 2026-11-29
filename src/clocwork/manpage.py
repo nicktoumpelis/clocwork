@@ -163,7 +163,8 @@ def render(parser=None, version=__version__, date=None):
                  ".TP\n.I clocwork.json\nWhich repository the workspace belongs to. A run against another repository is refused rather than overwriting the workspace. It also keeps\n.BR session_paths :\nthe repository's current path, worktrees and earlier paths, each with the days it was the repository's, whose Claude Code sessions are read.\n"
                  ".TP\n.I clocwork.toml\nOptional configuration: page title, test\\-path rules, extra agents. The first found wins:\n"
                  ".BR \\-\\-config ,\nthen this file in the workspace, then\n.I .clocwork.toml\nin the repository.\n"
-                 ".TP\n.I token_usage.json\nThe per\\-day token archive, kept per agent, read from coding agents' logs. It cannot be regenerated once the logs expire; no run shrinks it.\n"
+                 ".TP\n.I token_usage.json\nThe per\\-day token archive, kept per agent, model and effort, read from coding agents' logs. It cannot be regenerated once the logs expire; no run shrinks it. A clocwork that does not know its version refuses it.\n"
+                 ".TP\n.I token_usage.v<N>.json\nThe archive as it was before the first save that converted it to the current version, N being the version it was written as. It is kept once and never overwritten.\n"
                  ".TP\n.I full_commit_data.json\nThe analysis the page is rendered from, with the clocwork version that made it, and its commit when run from a clone. The page's footer names the build that rendered it.\n"
                  ".TP\n.IR index.html \", \" commit_bodies.js\nThe dashboard and its sidecar of full commit messages.\n"
                  ".TP\n.I ~/.cache/clocwork/<name>\\-<hash>/cloc_cache.json\nPer\\-file cloc results keyed by commit, so a changed test rule or language table re\\-reads the cache instead of re\\-running cloc.")

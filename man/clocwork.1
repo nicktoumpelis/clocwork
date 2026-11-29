@@ -1,4 +1,4 @@
-.TH CLOCWORK 1 "2026-10-01" "clocwork 0.4.0" "User Commands"
+.TH CLOCWORK 1 "2026-11-28" "clocwork 0.4.0" "User Commands"
 .SH NAME
 clocwork \- lines per language, AI co\-authored commits and token cost over a repository's history
 .SH SYNOPSIS
@@ -201,7 +201,10 @@ then this file in the workspace, then
 in the repository.
 .TP
 .I token_usage.json
-The per\-day token archive, kept per agent, read from coding agents' logs. It cannot be regenerated once the logs expire; no run shrinks it.
+The per\-day token archive, kept per agent, model and effort, read from coding agents' logs. It cannot be regenerated once the logs expire; no run shrinks it. A clocwork that does not know its version refuses it.
+.TP
+.I token_usage.v<N>.json
+The archive as it was before the first save that converted it to the current version, N being the version it was written as. It is kept once and never overwritten.
 .TP
 .I full_commit_data.json
 The analysis the page is rendered from, with the clocwork version that made it, and its commit when run from a clone. The page's footer names the build that rendered it.

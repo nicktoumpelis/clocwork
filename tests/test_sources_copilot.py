@@ -14,10 +14,13 @@ from tests import repo_fixture as fx
 # resumed session's repeated rows counted once.
 RECORDED = {
     "2026-08-03": {"turns": 2, "models": {
-        "gpt-5-mini": {"input": 9_318, "output": 165, "cache_read": 11_776, "cache_write": 0}}},
+        "gpt-5-mini": {"unrecorded": {"turns": 2, "input": 9_318, "output": 165,
+                                      "cache_read": 11_776, "cache_write": 0}}}},
     "2026-08-05": {"turns": 2, "models": {
-        "claude-haiku-4.5": {"input": 10, "output": 35, "cache_read": 0, "cache_write": 12_602},
-        "gpt-5-mini": {"input": 9_277, "output": 88, "cache_read": 1_536, "cache_write": 0}}},
+        "claude-haiku-4.5": {"unrecorded": {"turns": 1, "input": 10, "output": 35,
+                                            "cache_read": 0, "cache_write": 12_602}},
+        "gpt-5-mini": {"unrecorded": {"turns": 1, "input": 9_277, "output": 88,
+                                      "cache_read": 1_536, "cache_write": 0}}}},
 }
 # The sessions those recordings hold: two that called a model on 2026-08-03,
 # one that called none, and one resumed and recorded twice on 2026-08-05.
@@ -334,7 +337,7 @@ class TestRecordings(unittest.TestCase):
         # the four recorded snapshots would report 50,448.
         self.install()
         self.keep(RESUMED)
-        self.assertEqual(self.scan().days["2026-08-05"]["models"]["claude-haiku-4.5"],
+        self.assertEqual(tu.model_counts(self.scan().days["2026-08-05"])["claude-haiku-4.5"],
                          {"input": 10, "output": 35, "cache_read": 0, "cache_write": 12_602})
 
     def test_a_session_that_called_no_model_records_nothing(self):
@@ -409,13 +412,13 @@ class LogHome(unittest.TestCase):
 class TestRules(LogHome):
     def test_one_snapshot_is_recorded_as_it_stands(self):
         self.write([start(self.repo), shutdown({"m": metric(100, 20, cache_read=5)})])
-        self.assertEqual(self.day()["models"]["m"], counts(100, 20, cache_read=5))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 20, cache_read=5))
 
     def test_a_second_snapshot_adds_only_its_increase(self):
         self.write([start(self.repo),
                     shutdown({"m": metric(100, 20, cache_read=5)}, "2026-08-05T12:00:00.000Z"),
                     shutdown({"m": metric(250, 33, cache_read=5, cache_write=7)}, "2026-08-05T13:00:00.000Z")])
-        self.assertEqual(self.day()["models"]["m"], counts(250, 33, cache_read=5, cache_write=7))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(250, 33, cache_read=5, cache_write=7))
 
     def test_a_session_resumed_after_midnight_splits_at_the_snapshot(self):
         self.write([start(self.repo, ts="2026-08-05T23:00:00.000Z"),
@@ -423,8 +426,8 @@ class TestRules(LogHome):
                     resume(self.repo, "2026-08-06T00:00:30.000Z"),
                     shutdown({"m": metric(250, 33)}, "2026-08-06T00:01:00.000Z")])
         days = self.scan().days
-        self.assertEqual(days["2026-08-05"]["models"]["m"], counts(100, 20))
-        self.assertEqual(days["2026-08-06"]["models"]["m"], counts(150, 13))
+        self.assertEqual(tu.model_counts(days["2026-08-05"])["m"], counts(100, 20))
+        self.assertEqual(tu.model_counts(days["2026-08-06"])["m"], counts(150, 13))
 
     def test_counters_that_contradict_being_cumulative_are_counted_not_archived(self):
         # Input up, output down: whatever this row is, it is not the running
@@ -433,7 +436,7 @@ class TestRules(LogHome):
                     shutdown({"m": metric(100, 20)}, "2026-08-05T12:00:00.000Z"),
                     shutdown({"m": metric(200, 8)}, "2026-08-05T13:00:00.000Z")])
         result = self.scan()
-        self.assertEqual(result.days["2026-08-05"]["models"]["m"], counts(100, 20))
+        self.assertEqual(tu.model_counts(result.days["2026-08-05"])["m"], counts(100, 20))
         self.assertEqual(result.malformed, 1)
 
     def test_a_block_repeated_after_its_counts_grew_is_not_counted_as_damage(self):
@@ -446,7 +449,7 @@ class TestRules(LogHome):
                  shutdown({"m": metric(200, 40, requests=2)}, "2026-08-05T13:00:00.000Z")]
         self.write(block + block)
         result = self.scan()
-        self.assertEqual(result.days["2026-08-05"]["models"]["m"], counts(200, 40))
+        self.assertEqual(tu.model_counts(result.days["2026-08-05"])["m"], counts(200, 40))
         self.assertEqual((result.days["2026-08-05"]["turns"], result.malformed), (2, 0))
 
     def test_a_snapshot_with_no_day_is_counted_and_its_tokens_are_not_lost(self):
@@ -458,7 +461,7 @@ class TestRules(LogHome):
                     shutdown({"m": metric(5_000, 500)}, "05/08/2026 13:00"),
                     shutdown({"m": metric(6_000, 600)}, "2026-08-05T14:00:00.000Z")])
         result = self.scan()
-        self.assertEqual(result.days["2026-08-05"]["models"]["m"], counts(6_000, 600))
+        self.assertEqual(tu.model_counts(result.days["2026-08-05"])["m"], counts(6_000, 600))
         self.assertEqual(result.malformed, 1)
 
     def test_a_row_whose_input_has_fallen_below_its_cache_buckets_is_counted(self):
@@ -479,7 +482,7 @@ class TestRules(LogHome):
                     shutdown({"m": last}, "2026-08-05T13:00:00.000Z")])
         result = self.scan()
         day = result.days["2026-08-05"]
-        self.assertEqual((day["models"]["m"], day["turns"], result.malformed), (counts(2_000, 200), 4, 0))
+        self.assertEqual((tu.model_counts(day)["m"], day["turns"], result.malformed), (counts(2_000, 200), 4, 0))
 
     def test_a_row_whose_own_uncached_input_disagrees_is_counted_not_archived(self):
         m = metric(100, 20, cache_read=5)
@@ -508,7 +511,7 @@ class TestRules(LogHome):
                     shutdown({"m": metric(100, 20, requests=1)}, "2026-08-05T12:00:00.000Z"),
                     shutdown({"m": metric(200, 40, requests=1)}, "2026-08-05T13:00:00.000Z")])
         day = self.day()
-        self.assertEqual((day["models"]["m"], day["turns"]), (counts(200, 40), 1))
+        self.assertEqual((tu.model_counts(day)["m"], day["turns"]), (counts(200, 40), 1))
 
     def test_a_count_reported_again_after_a_row_that_omits_it_adds_only_its_own_calls(self):
         # The count a row omits is carried forward, so the next row that
@@ -522,7 +525,7 @@ class TestRules(LogHome):
                     shutdown({"m": metric(3_000, 300, requests=5)}, "2026-08-05T14:00:00.000Z")])
         day = self.day()
         # 3 reported, 1 for the row that reports none, then 5 - 3 = 2.
-        self.assertEqual((day["models"]["m"], day["turns"]), (counts(3_000, 300), 6))
+        self.assertEqual((tu.model_counts(day)["m"], day["turns"]), (counts(3_000, 300), 6))
 
     def test_a_request_count_that_falls_keeps_the_tokens_and_adds_no_turn(self):
         self.write([start(self.repo),
@@ -530,7 +533,7 @@ class TestRules(LogHome):
                     shutdown({"m": metric(3_000, 300, requests=1)}, "2026-08-05T13:00:00.000Z")])
         result = self.scan()
         day = result.days["2026-08-05"]
-        self.assertEqual((day["models"]["m"], day["turns"], result.malformed),
+        self.assertEqual((tu.model_counts(day)["m"], day["turns"], result.malformed),
                          (counts(3_000, 300), 4, 0))
 
     def test_a_row_with_no_request_count_still_counts_one_turn(self):
@@ -551,19 +554,19 @@ class TestRules(LogHome):
 
     def test_a_log_that_opens_with_a_resume_is_read(self):
         self.write([resume(self.repo, "2026-08-05T11:00:00.000Z"), shutdown({"m": metric(100, 20)})])
-        self.assertEqual(self.day()["models"]["m"], counts(100, 20))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 20))
 
     def test_two_sessions_in_one_log_are_counted_apart(self):
         self.write([start(self.repo, sid="a"), shutdown({"m": metric(100, 20)}, "2026-08-05T12:00:00.000Z"),
                     start(self.repo, sid="b"), shutdown({"m": metric(100, 20)}, "2026-08-05T13:00:00.000Z")])
         day = self.day()
-        self.assertEqual((day["models"]["m"], day["turns"]), (counts(200, 40), 2))
+        self.assertEqual((tu.model_counts(day)["m"], day["turns"]), (counts(200, 40), 2))
 
     def test_the_same_session_in_two_logs_is_counted_once(self):
         records = [start(self.repo, sid="a"), shutdown({"m": metric(100, 20)})]
         self.write(records, session="a")
         self.write(records, session="backup-of-a")
-        self.assertEqual(self.day()["models"]["m"], counts(100, 20))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 20))
 
     def test_a_copy_of_a_session_that_lost_its_start_is_still_that_session(self):
         # Copilot names a session's directory after its id, so a copy that
@@ -575,7 +578,7 @@ class TestRules(LogHome):
         self.write([resume(self.repo, "2026-08-05T11:00:00.000Z"), shutdown({"m": metric(100, 20)})],
                    session=os.path.join("backup", "a"))
         day = self.day()
-        self.assertEqual((day["models"]["m"], day["turns"]), (counts(100, 20), 1))
+        self.assertEqual((tu.model_counts(day)["m"], day["turns"]), (counts(100, 20), 1))
 
     def test_a_log_with_no_session_start_reads_its_resumes_as_one_session(self):
         # Nothing but session.start names a session, so a log that begins
@@ -585,7 +588,7 @@ class TestRules(LogHome):
         # and a repeat adds nothing.
         records = [resume(self.repo, "2026-08-05T11:00:00.000Z"), shutdown({"m": metric(100, 20)})]
         self.write(records + records)
-        self.assertEqual(self.day()["models"]["m"], counts(100, 20))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 20))
 
     def test_two_sessions_that_both_start_unnamed_are_counted_apart(self):
         # A session.start does name a new session, even with no id on it.
@@ -593,7 +596,7 @@ class TestRules(LogHome):
         del unnamed["data"]["sessionId"]
         self.write([unnamed, shutdown({"m": metric(100, 20)}, "2026-08-05T12:00:00.000Z"),
                     unnamed, shutdown({"m": metric(100, 20)}, "2026-08-05T13:00:00.000Z")])
-        self.assertEqual(self.day()["models"]["m"], counts(200, 40))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(200, 40))
 
     def test_a_snapshot_with_no_timestamp_lands_on_no_day(self):
         self.write([start(self.repo), shutdown({"m": metric(100, 20)}, "no date")])
@@ -604,7 +607,7 @@ class TestRules(LogHome):
         self.write([start(self.repo), '{"type": "session.shutdown", "data": {',
                     shutdown({"m": metric(100, 20)})])
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.malformed), (counts(100, 20), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.malformed), (counts(100, 20), 1))
 
     def test_a_record_of_the_wrong_shape_is_read_as_missing(self):
         for record in ([1, 2, 3],
@@ -623,7 +626,7 @@ class TestRules(LogHome):
                     {"type": "session.resume", "timestamp": "2026-08-05T11:00:00.000Z",
                      "data": {"context": ["gone"]}},
                     shutdown({"m": metric(100, 20)})])
-        self.assertEqual(self.day()["models"]["m"], counts(100, 20))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 20))
 
     def test_a_session_from_another_repository_is_not_read(self):
         self.write([start(os.path.join(self.root, "other")), shutdown({"m": metric(100, 20)})])
@@ -644,7 +647,7 @@ class TestRules(LogHome):
         state = os.path.join(self.home, "session-state")
         self.assertEqual(len(copilot.logs([state, self.home, state])), 1)
         result = copilot.scan(self.repo, [state, self.home])
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.malformed),
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.malformed),
                          (counts(100, 20), 0))
 
     def test_a_log_under_another_name_is_not_read(self):
@@ -657,7 +660,8 @@ class TestRules(LogHome):
 # copilot-store, summed with SQL over the unreduced store and without the
 # reader: five calls, one of them after a resume, all on one day.
 STORE_RECORDED = {"2026-09-21": {"turns": 5, "models": {
-    "gpt-5.6-luna": {"input": 15, "output": 248, "cache_read": 47_632, "cache_write": 12_503}}}}
+    "gpt-5.6-luna": {"unrecorded": {"turns": 5, "input": 15, "output": 248,
+                                    "cache_read": 47_632, "cache_write": 12_503}}}}}
 STORE_SESSION = "20fdee16-9f7d-40df-8c24-65473aa11a9b"
 # The last release before assistant_usage_events, and the first with it:
 # each run once against a fresh COPILOT_HOME on 2026-09-21, with 1.0.68
@@ -736,7 +740,7 @@ class TestStoreRules(LogHome):
         self.store([call(1, input=100, output=10, at="2026-08-05T23:50:00.000Z"),
                     call(2, input=200, output=20, at="2026-08-06T00:10:00.000Z")])
         days = self.scan().days
-        self.assertEqual({d: (v["turns"], v["models"]["m"]) for d, v in days.items()},
+        self.assertEqual({d: (v["turns"], tu.model_counts(v)["m"]) for d, v in days.items()},
                          {"2026-08-05": (1, counts(100, 10)), "2026-08-06": (1, counts(200, 20))})
 
     def test_a_session_in_both_is_counted_once(self):
@@ -748,7 +752,7 @@ class TestStoreRules(LogHome):
         self.store([call(1, input=100, output=10, cache_read=50),
                     call(2, input=200, output=20)])
         days = self.scan().days
-        self.assertEqual({d: (v["turns"], v["models"]["m"]) for d, v in days.items()},
+        self.assertEqual({d: (v["turns"], tu.model_counts(v)["m"]) for d, v in days.items()},
                          {"2026-08-05": (2, counts(300, 30, cache_read=50))})
 
     def test_a_snapshot_that_holds_more_than_the_rows_wins(self):
@@ -757,7 +761,7 @@ class TestStoreRules(LogHome):
         self.write([start(self.repo, version=PRE_TABLE), shutdown({"m": metric(900, 90, requests=3)})])
         self.store([call(1, input=300, output=30)])
         day = self.day()
-        self.assertEqual((day["turns"], day["models"]["m"]), (3, counts(900, 90)))
+        self.assertEqual((day["turns"], tu.model_counts(day)["m"]), (3, counts(900, 90)))
 
     def test_rows_that_hold_more_than_the_snapshots_win(self):
         # A session that ended without a shutdown -- killed, or still open --
@@ -765,11 +769,11 @@ class TestStoreRules(LogHome):
         self.write([start(self.repo), shutdown({"m": metric(100, 10)})])
         self.store([call(1, input=100, output=10), call(2, input=200, output=20)])
         day = self.day()
-        self.assertEqual((day["turns"], day["models"]["m"]), (2, counts(300, 30)))
+        self.assertEqual((day["turns"], tu.model_counts(day)["m"]), (2, counts(300, 30)))
 
     def test_rows_with_no_log_at_all_are_counted(self):
         self.store([call(1, input=100, output=10)])
-        self.assertEqual(self.day()["models"]["m"], counts(100, 10))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 10))
 
     def test_rows_with_no_log_from_another_directory_are_not(self):
         self.store([call(1, input=100, output=10)],
@@ -795,7 +799,7 @@ class TestStoreRules(LogHome):
         self.write([start(self.repo, version=PRE_TABLE), shutdown({"m": metric(100, 10)})])
         self.store(None)
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.skipped), (counts(100, 10), 0))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.skipped), (counts(100, 10), 0))
 
     def test_a_damaged_store_is_counted_and_the_logs_still_read(self):
         # A session from before the table; one from after it is held back
@@ -805,28 +809,28 @@ class TestStoreRules(LogHome):
         with open(os.path.join(self.home, copilot.STORE), "w", encoding="utf-8") as f:
             f.write("not a database")
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.skipped), (counts(100, 10), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.skipped), (counts(100, 10), 1))
 
     def test_a_row_whose_own_uncached_input_disagrees_is_counted_not_archived(self):
         bad = call(2, input=200, output=20)
         bad["token_details_json"][0]["tokenCount"] = 7
         self.store([call(1, input=100, output=10), bad])
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.malformed), (counts(100, 10), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.malformed), (counts(100, 10), 1))
 
     def test_a_row_with_no_details_is_taken_as_it_stands(self):
         self.store([call(1, input=100, output=10, cache_read=5, details=False)])
-        self.assertEqual(self.day()["models"]["m"], counts(100, 10, cache_read=5))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 10, cache_read=5))
 
     def test_sqlite_s_own_timestamp_form_is_read(self):
         # created_at defaults to datetime('now'), which has no T and no Z.
         self.store([call(1, input=100, output=10, at="2026-08-05 10:00:00")])
-        self.assertEqual(self.day()["models"]["m"], counts(100, 10))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 10))
 
     def test_a_row_with_no_day_is_counted(self):
         self.store([call(1, input=100, output=10, at=None), call(2, input=200, output=20)])
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.malformed), (counts(200, 20), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.malformed), (counts(200, 20), 1))
 
     def test_two_copies_of_one_store_count_each_call_once(self):
         # A backed-up Copilot directory beside the live one: two files, the
@@ -838,7 +842,7 @@ class TestStoreRules(LogHome):
         result = copilot.scan(self.repo, copilot.default_homes({"COPILOT_HOME": self.home})
                               + copilot.default_homes({"COPILOT_HOME": backup}))
         day = result.days["2026-08-05"]
-        self.assertEqual((day["turns"], day["models"]["m"]), (1, counts(100, 10)))
+        self.assertEqual((day["turns"], tu.model_counts(day)["m"]), (1, counts(100, 10)))
 
     def test_unnamed_sessions_in_one_log_meet_their_rows_together(self):
         # A log whose starts name no session is keyed by its directory, and
@@ -853,7 +857,7 @@ class TestStoreRules(LogHome):
         self.write([unnamed, shutdown({"m": metric(40, 0)}, "2026-08-05T12:00:00.000Z"),
                     unnamed, shutdown({"m": metric(100, 0)}, "2026-08-05T13:00:00.000Z")])
         self.store([call(1, input=100)])
-        self.assertEqual(self.day()["models"]["m"], counts(140, 0))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(140, 0))
 
     def test_a_store_reached_from_two_homes_is_read_once(self):
         # Once through the Copilot directory, once through a link to it: two
@@ -866,7 +870,7 @@ class TestStoreRules(LogHome):
         homes = [state, self.home, os.path.join(alias, "session-state")]
         self.assertEqual(len(copilot.stores(homes)), 1)
         result = copilot.scan(self.repo, homes)
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.malformed),
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.malformed),
                          (counts(100, 10), 0))
 
 
@@ -890,7 +894,7 @@ class TestStableDays(LogHome):
                     shutdown({"m": metric(900, 90, requests=3)}, "2026-08-06T09:00:00.000Z")])
         self.store([call(3, input=300, output=30)])
         days = self.scan().days
-        self.assertEqual({d: (v["turns"], v["models"]["m"]) for d, v in days.items()},
+        self.assertEqual({d: (v["turns"], tu.model_counts(v)["m"]) for d, v in days.items()},
                          {"2026-08-05": (1, counts(300, 30))})
 
     def test_a_session_whose_rows_are_gone_is_held_back(self):
@@ -922,25 +926,25 @@ class TestStableDays(LogHome):
         # without its store: nothing then says the rows ever existed.
         self.write([start(self.repo, version="1.0.87"), shutdown({"m": metric(100, 10)})])
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["m"], result.held), (counts(100, 10), 0))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["m"], result.held), (counts(100, 10), 0))
 
     def test_a_session_from_before_the_table_keeps_the_larger_total(self):
         self.write([start(self.repo, version=PRE_TABLE), shutdown({"m": metric(900, 90, requests=3)})])
         self.store([call(1, input=300, output=30)])
-        self.assertEqual(self.day()["models"]["m"], counts(900, 90))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(900, 90))
 
     def test_a_session_that_names_no_release_keeps_the_larger_total(self):
         unversioned = start(self.repo)
         del unversioned["data"]["copilotVersion"]
         self.write([unversioned, shutdown({"m": metric(900, 90, requests=3)})])
         self.store([call(1, input=300, output=30)])
-        self.assertEqual(self.day()["models"]["m"], counts(900, 90))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(900, 90))
 
     def test_a_prerelease_of_the_first_release_with_the_table_counts_as_it(self):
         self.write([start(self.repo, version=FIRST_WITH_TABLE + "-2"),
                     shutdown({"m": metric(900, 90, requests=3)})])
         self.store([call(1, input=300, output=30)])
-        self.assertEqual(self.day()["models"]["m"], counts(300, 30))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(300, 30))
 
     def test_the_first_part_of_an_unnamed_log_names_the_release(self):
         # A log begun before the table and carried on after it: the rows
@@ -952,7 +956,7 @@ class TestStableDays(LogHome):
         self.write([before, shutdown({"m": metric(40, 0)}, "2026-08-05T12:00:00.000Z"),
                     after, shutdown({"m": metric(100, 0)}, "2026-08-05T13:00:00.000Z")])
         self.store([call(1, input=100)])
-        self.assertEqual(self.day()["models"]["m"], counts(140, 0))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(140, 0))
 
     def test_an_unnamed_log_from_a_release_with_the_table_is_read_from_its_rows(self):
         unnamed = start(self.repo, version=FIRST_WITH_TABLE)
@@ -960,7 +964,7 @@ class TestStableDays(LogHome):
         self.write([unnamed, shutdown({"m": metric(40, 0)}, "2026-08-05T12:00:00.000Z"),
                     unnamed, shutdown({"m": metric(100, 0)}, "2026-08-05T13:00:00.000Z")])
         self.store([call(1, input=100)])
-        self.assertEqual(self.day()["models"]["m"], counts(100, 0))
+        self.assertEqual(tu.model_counts(self.day())["m"], counts(100, 0))
 
 
 if __name__ == "__main__":

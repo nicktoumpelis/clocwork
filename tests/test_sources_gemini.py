@@ -12,8 +12,10 @@ from tests import repo_fixture as fx
 # reader: token-bearing messages de-duplicated by id, input less cached plus
 # tool, output plus thoughts.
 RECORDED = {"2026-06-12": {"turns": 19, "models": {
-    "gemini-3.5-flash": {"input": 131_302, "output": 3_345, "cache_read": 0, "cache_write": 0},
-    "gemini-2.5-pro": {"input": 41_841, "output": 936, "cache_read": 60_720, "cache_write": 0}}}}
+    "gemini-3.5-flash": {"unrecorded": {"turns": 11, "input": 131_302, "output": 3_345,
+                                        "cache_read": 0, "cache_write": 0}},
+    "gemini-2.5-pro": {"unrecorded": {"turns": 8, "input": 41_841, "output": 936,
+                                      "cache_read": 60_720, "cache_write": 0}}}}}
 REWIND = "tmp/agent-sample/chats/session-2026-06-12T10-55-ca28c1ad.jsonl"
 TS = "2026-09-01T10:00:00.000Z"
 

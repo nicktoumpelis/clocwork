@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from clocwork import agents
+from clocwork import tokens as tu
 from clocwork.sources import antigravity
 from tests import agent_logs
 
@@ -25,12 +26,15 @@ from tests import agent_logs
 # cumulatively after its third call, 14,739 input, 39 output and 26,997 cache
 # read, with a total of input + output only.
 RECORDED = {"2026-09-22": {"turns": 13, "models": {
-    "gemini-3.8-flash": {"input": 123_352, "output": 1_837, "cache_read": 0, "cache_write": 0},
-    "claude-sonnet-4-6": {"input": 14_739, "output": 39, "cache_read": 26_997, "cache_write": 0}}}}
+    "gemini-3.8-flash": {"unrecorded": {"turns": 10, "input": 123_352, "output": 1_837,
+                                        "cache_read": 0, "cache_write": 0}},
+    "claude-sonnet-4-6": {"unrecorded": {"turns": 3, "input": 14_739, "output": 39,
+                                         "cache_read": 26_997, "cache_write": 0}}}}}
 # The interactive conversations, which history.jsonl and the summaries can
 # place without the logs: 29ac6e7f and 2d64a70a.
-INTERACTIVE = {"turns": 4, "models": {"gemini-3.8-flash": {
-    "input": 11_894 + 12_378 + 12_757 + 11_915, "output": 358 + 151 + 125 + 25, "cache_read": 0, "cache_write": 0}}}
+INTERACTIVE = {"turns": 4, "models": {"gemini-3.8-flash": {"unrecorded": {
+    "turns": 4, "input": 11_894 + 12_378 + 12_757 + 11_915, "output": 358 + 151 + 125 + 25,
+    "cache_read": 0, "cache_write": 0}}}}
 # The three recorded IDE conversations in tests/fixtures/antigravity-ide
 # (Antigravity IDE 2.5.5), summed by hand from each step's usage, every call
 # being in its step. Each has one call on model id 1050 (a step of type 23,
@@ -46,12 +50,13 @@ INTERACTIVE = {"turns": 4, "models": {"gemini-3.8-flash": {
 # 5,033 + 12,210 = 17,243, ...), where a read inside the input would have it
 # fall from 17k to 5k and back.
 IDE_REPOSITORY = {"2026-09-22": {"turns": 17, "models": {
-    "gemini-3.8-flash": {"input": 68_023 + 63_751, "output": 943 + 1_449,
-                         "cache_read": 36_614 + 97_576, "cache_write": 0},
-    "unknown": {"input": 200, "output": 9, "cache_read": 0, "cache_write": 0}}}}
+    "gemini-3.8-flash": {"unrecorded": {"turns": 15, "input": 68_023 + 63_751, "output": 943 + 1_449,
+                                        "cache_read": 36_614 + 97_576, "cache_write": 0}},
+    "unknown": {"unrecorded": {"turns": 2, "input": 200, "output": 9, "cache_read": 0, "cache_write": 0}}}}}
 IDE_ELSEWHERE = {"2026-09-22": {"turns": 7, "models": {
-    "gemini-3.8-flash": {"input": 52_412, "output": 874, "cache_read": 52_860, "cache_write": 0},
-    "unknown": {"input": 101, "output": 4, "cache_read": 0, "cache_write": 0}}}}
+    "gemini-3.8-flash": {"unrecorded": {"turns": 6, "input": 52_412, "output": 874,
+                                        "cache_read": 52_860, "cache_write": 0}},
+    "unknown": {"unrecorded": {"turns": 1, "input": 101, "output": 4, "cache_read": 0, "cache_write": 0}}}}}
 MODEL = "gemini-3.8-flash"
 
 
@@ -141,7 +146,7 @@ class TestRecordings(Home):
         self.assertIsNone(self.scan(elsewhere))
 
     def test_the_claude_calls_report_their_cache_read_beside_the_input(self):
-        self.assertEqual(self.scan().days["2026-09-22"]["models"]["claude-sonnet-4-6"],
+        self.assertEqual(tu.model_counts(self.scan().days["2026-09-22"])["claude-sonnet-4-6"],
                          {"input": 14_739, "output": 39, "cache_read": 26_997, "cache_write": 0})
 
 
@@ -211,35 +216,35 @@ class TestRules(Home):
 
     def test_a_call_in_its_step_and_its_generation_is_counted_once(self):
         self.conversation(steps=[self.step(usage(100, 7))], gens=[self.gen(usage(100, 7))], workspace=self.uri())
-        self.assertEqual(self.day(), {"turns": 1, "models": {MODEL: counts(100, 7)}})
+        self.assertEqual(self.day(), {"turns": 1, "models": {MODEL: {"unrecorded": dict(counts(100, 7), turns=1)}}})
 
     def test_output_holds_the_thinking_already(self):
         u = usage(100, 25)
         u.update({"9": 24, "10": 1})
         self.conversation(steps=[self.step(u)], gens=[self.gen(u)], workspace=self.uri())
-        self.assertEqual(self.day()["models"][MODEL], counts(100, 25))
+        self.assertEqual(tu.model_counts(self.day())[MODEL], counts(100, 25))
 
     def test_the_cache_counts_are_beside_the_input(self):
         # As a recorded Claude call has them: 684 input beside 13,228 read.
         self.conversation(steps=[self.step(usage(684, 13, cache_read=13_228, cache_write=40))],
                           workspace=self.uri())
-        self.assertEqual(self.day()["models"]["unknown"], counts(684, 13, 13_228, 40))
+        self.assertEqual(tu.model_counts(self.day())["unknown"], counts(684, 13, 13_228, 40))
 
     def test_each_call_on_its_step_s_day(self):
         self.conversation(steps=[self.step(usage(100, 1, "a")), self.step(usage(10, 1, "b"), NEXT)],
                           gens=[self.gen(usage(100, 1, "a")), self.gen(usage(10, 1, "b"))], workspace=self.uri())
         days = self.scan().days
-        self.assertEqual((days["2026-08-05"]["models"][MODEL]["input"],
-                          days["2026-08-06"]["models"][MODEL]["input"]), (100, 10))
+        self.assertEqual((tu.model_counts(days["2026-08-05"])[MODEL]["input"],
+                          tu.model_counts(days["2026-08-06"])[MODEL]["input"]), (100, 10))
 
     def test_a_step_takes_its_model_from_its_generation_or_the_same_model_id(self):
         self.conversation(steps=[self.step(usage(100, 1, "a")), self.step(usage(10, 1, "b"))],
                           gens=[self.gen(usage(100, 1, "a"))], workspace=self.uri())
-        self.assertEqual(self.day()["models"], {MODEL: counts(110, 2)})
+        self.assertEqual(tu.model_counts(self.day()), {MODEL: counts(110, 2)})
 
     def test_a_generation_with_no_step_takes_the_trajectory_s_day(self):
         self.conversation(gens=[self.gen(usage(100, 1))], trajectory={"2": at(NEXT)}, workspace=self.uri())
-        self.assertEqual(self.day("2026-08-06")["models"][MODEL], counts(100, 1))
+        self.assertEqual(tu.model_counts(self.day("2026-08-06"))[MODEL], counts(100, 1))
 
     def test_a_call_with_no_day_is_counted(self):
         self.conversation(gens=[self.gen(usage(100, 1))], workspace=self.uri())
@@ -258,13 +263,13 @@ class TestRules(Home):
         # response id, must not stand in for that call's record.
         self.conversation(steps=[{"1": at(NEXT), "9": {"11": "r1", "2": "many"}}],
                           gens=[self.gen(usage(100, 1))], trajectory={"2": at(DAY)}, workspace=self.uri())
-        self.assertEqual(self.day()["models"][MODEL], counts(100, 1))
+        self.assertEqual(tu.model_counts(self.day())[MODEL], counts(100, 1))
 
     def test_a_call_with_no_id_is_its_own(self):
         a, b = usage(100, 1), usage(10, 1)
         del a["11"], b["11"]
         self.conversation(steps=[self.step(a), self.step(b)], workspace=self.uri())
-        self.assertEqual(self.day()["models"]["unknown"], counts(110, 2))
+        self.assertEqual(tu.model_counts(self.day())["unknown"], counts(110, 2))
 
     def test_a_blob_that_is_not_protobuf_is_counted(self):
         self.conversation(steps=[self.step(usage(100, 1))], workspace=self.uri())
@@ -273,7 +278,7 @@ class TestRules(Home):
         conn.commit()
         conn.close()
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["unknown"], result.malformed), (counts(100, 1), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["unknown"], result.malformed), (counts(100, 1), 1))
 
     def test_a_database_that_will_not_open_is_skipped(self):
         path = os.path.join(self.home, "conversations", "c1.db")
@@ -310,7 +315,7 @@ class TestRules(Home):
         other = os.path.join(self.root, "other")
         self.conversation(steps=[self.step(usage(100, 1))], workspace=self.uri(other) + self.uri())
         self.conversation(cid="c2", steps=[self.step(usage(7, 1, "c2"))], workspace=self.uri() + self.uri(other))
-        self.assertEqual(self.day()["models"]["unknown"], counts(100, 1))
+        self.assertEqual(tu.model_counts(self.day())["unknown"], counts(100, 1))
 
     def test_a_percent_encoded_workspace_is_decoded(self):
         repo = os.path.join(self.root, "my repo")
@@ -417,7 +422,7 @@ class TestRules(Home):
         self.conversation(cid="c2", steps=[self.step(usage(7, 1, "c2"))], logged=self.repo)
         self.assertIsNone(self.scan(docs))
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["unknown"], result.held), (counts(7, 1), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["unknown"], result.held), (counts(7, 1), 1))
 
     def test_a_log_that_cannot_be_told_and_nothing_else_is_held(self):
         self.conversation(steps=[self.step(usage(100, 1))], logged=f"{self.repo} docs")
@@ -480,7 +485,7 @@ class TestRules(Home):
         self.conversation(cid="c2", steps=[self.step(usage(100, 1, "c2"))], trajectory={"1": {"1": "not a uri"}})
         self.conversation(cid="c3", steps=[self.step(usage(7, 1, "c3"))], workspace=self.uri())
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["unknown"], result.held), (counts(7, 1), 2))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["unknown"], result.held), (counts(7, 1), 2))
 
     def test_a_logged_conversation_is_not_placed_by_its_own_workspace(self):
         # A log that cannot be told falls through to the history alone.
@@ -488,14 +493,14 @@ class TestRules(Home):
                           trajectory={"1": {"1": self.uri()[0]}})
         self.conversation(cid="c2", steps=[self.step(usage(7, 1, "c2"))], workspace=self.uri())
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["unknown"], result.held), (counts(7, 1), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["unknown"], result.held), (counts(7, 1), 1))
 
     def test_a_folder_s_git_root_is_not_its_workspace(self):
         # 1.2 is the git root of the folder opened, which is 1.1.
         self.conversation(steps=[self.step(usage(100, 1))], trajectory={"1": {"2": self.uri()[0]}})
         self.conversation(cid="c2", steps=[self.step(usage(7, 1, "c2"))], workspace=self.uri())
         result = self.scan()
-        self.assertEqual((result.days["2026-08-05"]["models"]["unknown"], result.held), (counts(7, 1), 1))
+        self.assertEqual((tu.model_counts(result.days["2026-08-05"])["unknown"], result.held), (counts(7, 1), 1))
 
     def test_a_conversation_placed_nowhere_that_will_not_open_is_held(self):
         path = os.path.join(self.home, "conversations", "c1.db")
@@ -519,7 +524,7 @@ class TestRules(Home):
         del u["11"]
         self.conversation(steps=[self.step(u)], workspace=self.uri())
         result = self.scan(homes=[self.home, os.path.join(self.home, ".")])
-        self.assertEqual(result.days["2026-08-05"]["models"]["unknown"], counts(100, 1))
+        self.assertEqual(tu.model_counts(result.days["2026-08-05"])["unknown"], counts(100, 1))
 
     def test_no_conversations_is_none(self):
         self.assertIsNone(self.scan())

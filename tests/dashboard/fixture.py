@@ -54,7 +54,7 @@ def matrix(rng, scale):
 
 # What analyse.token_summary returns when the token archive is empty.
 NO_TOKENS = {
-    "measured_total": 0, "measured_days": 0, "estimated_total": 0, "lifetime_total": 0, "ratio": 0.0,
+    "method": 2, "measured_total": 0, "measured_days": 0, "estimated_total": 0, "lifetime_total": 0, "ratio": 0.0,
     "energy_kwh": 0.0, "co2_kg": 0.0, "cost_usd": 0.0, "lifetime_cost_usd": 0.0, "unpriced_tokens": 0,
     "cache_read_share": 0.0, "output_per_line": 0, "coverage_start": None, "per_day": [], "sources": [],
     "unmeasured_agent_commits": 0, "unmeasured_agents": [],
@@ -209,7 +209,7 @@ def build(tokens=True, sources=False, crowded=False):
             "reconciliation": reconciliation, "mapping_check": zero,
             "unmeasured_commits": 0, "pending_commits": 0,
             "tokens": {
-                "measured_total": measured, "measured_days": len(measured_dates),
+                "method": 2, "measured_total": measured, "measured_days": len(measured_dates),
                 "estimated_total": estimated, "lifetime_total": measured + estimated, "ratio": ratio,
                 "energy_kwh": 1234.5, "co2_kg": 493.8, "cost_usd": 4321.0, "lifetime_cost_usd": 9876.0,
                 "unpriced_tokens": 0, "cache_read_share": 0.913, "output_per_line": 42,

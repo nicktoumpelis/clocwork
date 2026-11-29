@@ -198,13 +198,6 @@ def read_chat(lines, path, calls):
     return malformed
 
 
-def add_days(days, more):
-    for date, day in more.items():
-        for model, counts in day["models"].items():
-            tokens.record(days, date, model, counts, turns=0)
-        days.setdefault(date, {"turns": 0, "models": {}})["turns"] += day["turns"]
-
-
 def scan(repo, homes, env=None):
     """The repository's Qwen Code usage, or None when no session belongs to it
     and nothing was unreadable.
@@ -244,7 +237,7 @@ def scan(repo, homes, env=None):
     legacy = gemini.scan(repo, [os.path.join(home, "tmp") for home in homes], kind="qwen")
     if legacy is not None:
         belonged = True
-        add_days(days, legacy.days)
+        tokens.add_days(days, legacy.days)
         malformed += legacy.malformed
         skipped += legacy.skipped
     if not belonged and not skipped:

@@ -13,7 +13,8 @@ _spec = importlib.util.spec_from_file_location(
 fixture = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fixture)
 
-ENTRY = {"turns": 1, "models": {"claude-opus-5": {"input": 0, "output": 1, "cache_read": 0, "cache_write": 0}}}
+ENTRY = {"turns": 1, "models": {"claude-opus-5": {"unrecorded": {
+    "turns": 1, "input": 0, "output": 1, "cache_read": 0, "cache_write": 0}}}}
 
 
 class TestFixtureShape(unittest.TestCase):

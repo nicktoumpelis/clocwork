@@ -26,6 +26,9 @@ class Recorder(ui.Reporter):
     def progress(self, done, total, elapsed):
         self.events.append(("progress", done, total))
 
+    def review(self, title, rows):
+        self.events.append(("review", title, rows))
+
     def of(self, kind):
         """The arguments of every call of one kind, in order."""
         return [e[1:] if len(e) > 2 else e[1] for e in self.events if e[0] == kind]
