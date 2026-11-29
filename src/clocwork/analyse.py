@@ -494,17 +494,17 @@ def five_minute_shares(archive_days):
     same way. Ids are compared as price_id spells them, so one model's
     spellings count as one.
     """
-    by_model, by_family, overall = {}, {}, [0, 0]
+    per_model, by_family, overall = {}, {}, [0, 0]
     for day in archive_days.values():
         for model, _, bucket in tu.buckets(day):
             recorded = (bucket.get("write_5m", 0), bucket.get("write_1h", 0))
-            for totals in (by_model.setdefault(price_id(model), [0, 0]),
+            for totals in (per_model.setdefault(price_id(model), [0, 0]),
                            by_family.setdefault(family(model), [0, 0]), overall):
                 totals[0] += recorded[0]
                 totals[1] += recorded[1]
 
     def share(model):
-        for totals in (by_model.get(price_id(model), (0, 0)), by_family.get(family(model), (0, 0)), overall):
+        for totals in (per_model.get(price_id(model), (0, 0)), by_family.get(family(model), (0, 0)), overall):
             if totals[0] + totals[1]:
                 return totals[0] / (totals[0] + totals[1])
         return 0.0
@@ -596,10 +596,10 @@ def source_summary(key, entries, churn, estimates):
             estimated_total += tokens
             per_day.append([date, tokens, "e"])
 
-    by_model = {}
+    per_model = {}
     for e in entries.values():
         for model, counts in tu.model_counts(e).items():
-            by_model[model] = by_model.get(model, 0) + sum(counts.values())
+            per_model[model] = per_model.get(model, 0) + sum(counts.values())
 
     return {
         "key": key,
@@ -609,7 +609,7 @@ def source_summary(key, entries, churn, estimates):
         "estimated_total": estimated_total,
         "ratio": ratio,
         "coverage_start": min(entries) if entries else None,
-        "top_model": min(by_model, key=lambda m: (-by_model[m], m)) if by_model else None,
+        "top_model": min(per_model, key=lambda m: (-per_model[m], m)) if per_model else None,
         "per_day": per_day,
     }
 

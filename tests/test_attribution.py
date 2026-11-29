@@ -310,9 +310,14 @@ class TestMeasured(unittest.TestCase):
         self.assertEqual(opus[(HAIKU, "unrecorded")]["input"], 180)
 
     def test_the_same_shares_whatever_order_the_commits_come_in(self):
-        entries, commits = self.day_a()
-        self.assertEqual(as_table(at.measured("claude-code", entries, commits)),
-                         as_table(at.measured("claude-code", entries, commits[::-1])))
+        # Lines a hand-built history could hold: added without compensation, as Python 3.11's sum() adds them,
+        # 0.1 + 0.2 + 0.3 is not 0.3 + 0.2 + 0.1 to the last bit, and each commit's part of the day is its lines over
+        # that sum, so the commits are summed in one order. (From 3.12 sum() compensates, and these agree.)
+        entries = {DAY: rec([(SONNET, "high", 1.0)])}
+        commits = [commit(i, "Claude Sonnet 5.5", lines) for i, lines in enumerate((0.1, 0.2, 0.3))]
+        forward = at.measured("claude-code", entries, commits)
+        self.assertEqual(as_table(forward), as_table(at.measured("claude-code", entries, commits[::-1])))
+        self.assertAlmostEqual(got(forward, 2), 0.5)
 
     def test_shares_come_in_date_then_kind_then_commit_order(self):
         entries, commits = self.busy()

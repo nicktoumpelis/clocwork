@@ -1777,8 +1777,8 @@ class TestPerSource(unittest.TestCase):
         self.assertEqual(t["measured_total"], 1300)
         self.assertEqual([(s["key"], s["label"], s["ratio"]) for s in t["sources"]],
                          [("claude-code", "Claude Code", 20.0), ("future-agent", "future-agent", 0.0)])
-        # The blended ratio leaves out tokens that land on no lines, so it
-        # stays the rate the estimates were actually made at.
+        # The blended ratio leaves out the tokens of a source whose work lands
+        # on no lines, so it stays Claude Code's 1,000 over its 50 lines.
         self.assertEqual(t["ratio"], 20.0)
         self.assertEqual(self.split(archive, results), {0: 1000})
 
