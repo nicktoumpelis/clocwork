@@ -1,11 +1,17 @@
-"""Which commit gets which archived tokens: the vocabulary of that decision.
+"""Which commit gets which archived tokens: the vocabulary of that decision, and the decision for measured days.
 
 The archive (see tokens.py) keeps what a day's sessions used as a table of counts per model and effort, and the
-tokens tied to a commit the same way. This module names the two things the rest of the attribution is written in.
+tokens tied to a commit the same way. This module names the things the rest of the attribution is written in, and
+decides what the archive itself settles: on a day an agent's usage was measured, each archived tie is given to the
+commit it was spent on (`meet`), and the rest of the day goes to that day's commits by the lines they changed
+(`measured`).
 
 A mix is that table: `{(model, effort): {key: count}}`, where every cell holds all of KEYS (the four counters and the
 two parts of `cache_write` that a bucket may carry), so that sums and differences need no case for a missing key. A
-share is a mix scaled by a factor: the part of a record's mix that one commit is given, made with `add`.
+share is a mix scaled by a factor: the part of a record's mix that one commit is given, made with `add`. It also
+names its commit, its kind and the day the tokens were spent on. Shares hold floats and nothing here rounds them.
+Every sum is made in a fixed order, so the same inputs give the same shares to the last bit whatever order the
+archive's records, their ties and the commits come in.
 
 A model is named by its id in the archive ("claude-opus-4-1-20250805") and by an agent's name in a commit's trailer
 ("Claude Opus 4.1"); the two are the same model when they give the same family and version.
@@ -16,10 +22,16 @@ given for the purpose.
 """
 
 import re
+from collections import Counter, namedtuple
 
 from clocwork import agents, tokens
 
 KEYS = tokens.COUNTERS + tokens.WRITES
+
+# The tokens a commit is given, and the day they were spent on: "t" is what the archive ties to the commit, "m" is
+# the commit's part of what a measured day's record holds beyond its ties, and "e" is an estimate for a day nobody
+# measured, dated with the commit's own day.
+Share = namedtuple("Share", "index kind day mix")
 
 # An id is read from its lower-cased text, so the families are too. A version's numbers are one or two digits not
 # followed by another, which keeps a date ("-20250514") from being read as a minor version. Every quantifier is
@@ -62,7 +74,7 @@ def model_of_id(model):
     """The (family, version) of a Claude model id, such as ("opus", "5.5") for "claude-opus-5-5", or None for any
     other id. The id may be a provider's spelling of Anthropic's: a date, a Bedrock prefix, a dotted version and a
     context alias around it are all ignored, and the families may come before the version ("claude-opus-4-1") or
-    after it ("claude-3-5-sonnet")."""
+    after it ("claude-3-5-sonnet"). A minor version of 0 is no minor version: "claude-sonnet-4-0" is Sonnet 4."""
     if not isinstance(model, str):
         return None
     text = model.lower()
@@ -74,13 +86,14 @@ def model_of_id(model):
         if not found:
             return None
         major, minor, family = found.groups()
-    return family, major if minor is None else f"{major}.{minor}"
+    return family, major if minor in (None, "0") else f"{major}.{minor}"
 
 
 def model_of_agent(agent):
     """The (family, version) of the Claude model a trailer's agent name gives ("Claude Opus 5.5 (1M)"), or None for
     any other agent and for a Claude whose model the trailer does not say. It reads a name as agents.py spells it, so
-    the two agree on what a Claude name is."""
+    the two agree on what a Claude name is. As in an id, a minor version of 0 is dropped: "Claude Sonnet 4.0" is
+    Sonnet 4."""
     if not isinstance(agent, str):
         return None
     found = agents.MODEL_FAMILY_FIRST.match(agent)
@@ -91,7 +104,8 @@ def model_of_agent(agent):
         if not found:
             return None
         version, family = found.group(1), found.group(2)
-    return family.lower(), version
+    major, _, minor = version.partition(".")
+    return family.lower(), major if minor == "0" else version
 
 
 def id_of_agent(agent):
@@ -111,3 +125,92 @@ def label(model):
     """What to call a model on a page: "Sonnet 5.5" for a Claude id, and the id itself for any other."""
     read = model_of_id(model)
     return model if read is None else f"{read[0].capitalize()} {read[1]}"
+
+
+def _author_time(value):
+    """An archived author time as a number to match commits by, or None for a missing one. A boolean is no time: it
+    would equal the commit made at 1 second."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def meet(entries, commits):
+    """Which history commit each archived commit hash is: {hash: commit index}, for one agent's `entries`
+    ({date: record}) and the history's `commits` (dicts with an "index", a "hash" and an author time "at").
+
+    A hash that is a history commit's hash meets that commit. A commit that was rewritten since (a rebase, an amend)
+    has a hash the history no longer holds, but not another author time, so each remaining hash meets the one history
+    commit made at its author time that no hash took, provided no other remaining hash was made at that time; with
+    two claimants or two candidates it is not known which is which, and the hash meets nothing. A hash with no
+    author time meets by its hash only, as does one whose entries (it may be under two days, for work that crossed
+    midnight) disagree on it, and a commit without an author time is only ever met by its hash."""
+    by_hash = {commit["hash"]: commit["index"] for commit in commits}
+    times = {}
+    for record in entries.values():
+        for archived, tie in record.get("commits", {}).items():
+            found = times.setdefault(archived, set())
+            when = _author_time(tie.get("at"))
+            if when is not None:
+                found.add(when)
+    met = {archived: by_hash[archived] for archived in sorted(times) if archived in by_hash}
+    taken = set(met.values())
+    remaining = [archived for archived in sorted(times) if archived not in met]
+    claimed = Counter(when for archived in remaining for when in times[archived])
+    free = {}
+    for commit in commits:
+        if commit["at"] is not None and commit["index"] not in taken:
+            free.setdefault(commit["at"], []).append(commit["index"])
+    for archived in remaining:
+        if len(times[archived]) != 1:
+            continue
+        (when,) = times[archived]
+        if claimed[when] == 1 and len(free.get(when, ())) == 1:
+            met[archived] = free[when][0]
+    return met
+
+
+def _spread(date, rest, recipients):
+    """The "m" shares of one day's rest (a mix) among the day's `recipients`, in order of commit index. Each cell goes,
+    in proportion to the lines the commits changed, to the recipients whose agent credits its model, or to all of
+    them when none does, so that a model or an agent the name readers cannot read is spread by lines."""
+    mixes = {}
+    for cell in sorted(rest):
+        credited = [c for c in recipients if credits(c["agent"], cell[0])] or recipients
+        lines = sum(c["churn"] for c in credited)
+        for commit in credited:
+            add(mixes.setdefault(commit["index"], {}), {cell: rest[cell]}, commit["churn"] / lines)
+    return [Share(index, "m", date, mixes[index]) for index in sorted(mixes) if total(mixes[index]) > 0]
+
+
+def measured(key, entries, commits):
+    """The shares of the tokens an agent's usage was measured for, from the archive reader `key`: `entries` is the
+    agent's {date: record} and `commits` the history's. In date order, and within a date the "t" shares before the
+    "m" shares, each by commit index.
+
+    A record's tie that `meet` finds a commit for is that commit's "t" share, whole and dated with the record's
+    date, whatever kind of commit it is and whatever day it was made: a tie says what the commit took. What the
+    record holds beyond its met ties (an unmet tie stays in it) is the day's rest, which is spread over the day's
+    commits that this agent made (their `source` is `key`) and changed lines in (`churn` above 0), and goes
+    nowhere on a day with none. No share of no tokens is made."""
+    ordered = sorted(commits, key=lambda c: c["index"])
+    met = meet(entries, ordered)
+    by_day = {}
+    for commit in ordered:
+        if commit["source"] == key and commit["churn"] > 0:
+            by_day.setdefault(commit["day"], []).append(commit)
+    shares = []
+    for date in sorted(entries):
+        record = entries[date]
+        ties = []
+        tied = {}
+        for archived in sorted(record.get("commits", {})):
+            if archived in met:
+                whole = {}
+                add(whole, mix_of(record["commits"][archived]["models"]))
+                add(tied, whole)
+                ties.append(Share(met[archived], "t", date, whole))
+        ties.sort(key=lambda share: share.index)
+        shares.extend(share for share in ties if total(share.mix) > 0)
+        recipients = by_day.get(date)
+        if recipients:
+            shares.extend(_spread(date, less(mix_of(record["models"]), tied), recipients))
+    return shares
