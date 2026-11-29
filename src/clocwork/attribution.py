@@ -1,5 +1,5 @@
-"""Which commit gets which archived tokens: the vocabulary of that decision, the decision for measured days, and the
-estimate for the days nobody measured.
+"""Which commit gets which archived tokens: the vocabulary of that decision, the decision for measured days, the
+estimate for the days nobody measured, and the effort of tokens whose log did not say.
 
 The archive (see tokens.py) keeps what a day's sessions used as a table of counts per model and effort, and the
 tokens tied to a commit the same way. This module names the things the rest of the attribution is written in, and
@@ -7,7 +7,9 @@ decides what the archive itself settles: on a day an agent's usage was measured,
 commit it was spent on (`meet`), and the rest of the day goes to that day's commits by the lines they changed
 (`measured`). A commit of a day nobody measured is estimated from what its own agent spent a line on the measured days,
 by model, effort and counter, or from its family's or every agent's rate when its agent was never measured or its
-own commits there were given nothing (`profiles`, `estimated`); `attribute` gives both.
+own commits there were given nothing (`profiles`, `estimated`); `attribute` gives both. Tokens of no recorded effort
+are divided across the efforts their model, its family or its agent recorded (`effort_shares`, `divide_effort`), for
+showing tokens by effort: the effort has no price, so this moves no cost and gives no commit another token.
 
 A mix is that table: `{(model, effort): {key: count}}`, where every cell holds all of KEYS (the four counters and the
 two parts of `cache_write` that a bucket may carry), so that sums and differences need no case for a missing key. A
@@ -339,3 +341,71 @@ def attribute(key, entries, commits):
     days it measured nothing on."""
     shares = measured(key, entries, commits)
     return shares + estimated(key, entries, commits, profiles(key, entries, commits, shares))
+
+
+def effort_shares(entries):
+    """How one archive reader's tokens divide by effort, from its `entries` ({date: record}): a function from a model
+    id and a counter (one of tokens.COUNTERS) to {effort: fraction}, the fractions of that counter's tokens recorded
+    at each effort, summing to 1, or None when the entries recorded none of it at any effort. A bucket of no recorded
+    effort is no part of a share.
+
+    The tokens are the model's own, as its id was archived, on every day; else, when the model recorded none of the
+    counter, those of every model of its family (all Opus models together), when `model_of_id` reads one; else those
+    of every bucket of the entries. An effort with none of the counter is not in the result. The sums are made in
+    order of date, model and effort, so they are the same whatever order the entries come in."""
+    by_model, by_family, overall = {}, {}, {}
+    for date in sorted(entries):
+        models = entries[date]["models"]
+        for model in sorted(models):
+            read = model_of_id(model)
+            for effort in sorted(models[model]):
+                if effort == tokens.UNRECORDED:
+                    continue
+                bucket = models[model][effort]
+                levels = [by_model.setdefault(model, {}), overall]
+                if read is not None:
+                    levels.append(by_family.setdefault(read[0], {}))
+                for level in levels:
+                    for counter in tokens.COUNTERS:
+                        sums = level.setdefault(counter, {})
+                        sums[effort] = sums.get(effort, 0) + bucket.get(counter, 0)
+
+    def shares(model, counter):
+        read = model_of_id(model)
+        for level in (by_model.get(model, {}), by_family.get(read[0], {}) if read else {}, overall):
+            sums = level.get(counter, {})
+            whole = sum(sums[effort] for effort in sorted(sums))
+            if whole > 0:
+                return {effort: sums[effort] / whole for effort in sorted(sums) if sums[effort] > 0}
+        return None
+    return shares
+
+
+def divide_effort(model, effort, counts, shares):
+    """One cell's `counts` (all of KEYS) by the effort they are shown under, {effort: counts}, as new counts. A cell of
+    a recorded effort stays whole under it. A cell of none is divided counter by counter at `shares(model, counter)`
+    (effort_shares): each counter that holds tokens and has a share goes to the efforts it names, and the rest stays
+    under tokens.UNRECORDED, which is left out when it holds no tokens. The lifetimes of cache writes (WRITES) are
+    parts of `cache_write`, and follow its share, so that each part's lifetimes are within its own writes and a part
+    costs its share of what the cell did. A cell of which nothing was divided is returned whole: its one key is its
+    own effort."""
+    if effort != tokens.UNRECORDED:
+        return {effort: dict(counts)}
+    kept = {k: 0 for k in KEYS}
+    parts = {}
+    for counter in tokens.COUNTERS:
+        keys = (counter,) + (tokens.WRITES if counter == "cache_write" else ())
+        found = shares(model, counter) if counts[counter] else None
+        if found is None:
+            for k in keys:
+                kept[k] = counts[k]
+            continue
+        for other in sorted(found):
+            part = parts.setdefault(other, {k: 0 for k in KEYS})
+            for k in keys:
+                part[k] += counts[k] * found[other]
+    if not parts:
+        return {effort: kept}
+    if sum(kept[k] for k in tokens.COUNTERS) > 0:
+        parts[tokens.UNRECORDED] = kept
+    return parts

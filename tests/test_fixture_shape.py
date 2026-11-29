@@ -32,6 +32,15 @@ class TestFixtureShape(unittest.TestCase):
         want = set(an.token_summary({"2026-01-01": {"claude-code": ENTRY}}, [])["sources"][0])
         self.assertEqual(set(fixture.build()["summary"]["tokens"]["sources"][0]), want)
 
+    def test_a_by_model_row_has_the_analysers_keys(self):
+        want = set(an.token_summary({"2026-01-01": {"claude-code": ENTRY}}, [])["by_model"][0])
+        for sources in (False, True):
+            with self.subTest(sources=sources):
+                rows = fixture.build(sources=sources)["summary"]["tokens"]["by_model"]
+                self.assertTrue(rows)
+                for row in rows:
+                    self.assertEqual(set(row), want)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -702,5 +702,139 @@ class TestEstimated(unittest.TestCase):
         self.assertEqual(estimates(at.estimated("claude-code", entries, commits, p))[2], {(SONNET, "high"): 960})
 
 
+def bucketed(rows):
+    """One agent's entries, {date: record}, made as the readers make them. `rows` is [(date, model, effort,
+    {counter: tokens})], the counters not given being 0."""
+    days = {}
+    for date, model, effort, given in rows:
+        tokens.record(days, date, model, {**tokens.empty_counts(), **given}, effort=effort)
+    return days
+
+
+def cell(**given):
+    """A cell's counts: every key of KEYS, those not given 0."""
+    return {k: given.get(k, 0) for k in at.KEYS}
+
+
+def stub_shares(table):
+    """A shares function that answers from `table`, {counter: {effort: fraction}}, for any model."""
+    return lambda model, counter: table.get(counter)
+
+
+def rounded(parts):
+    return {effort: {k: round(v, 9) for k, v in counts.items()} for effort, counts in parts.items()}
+
+
+class TestEffortShares(unittest.TestCase):
+    def test_a_models_share_is_its_recorded_tokens_by_effort_counter_by_counter(self):
+        # Input: 600 at high and 200 at xhigh; output: 100 and 300. The unrecorded bucket is no part of a share.
+        shares = at.effort_shares(bucketed([(DAY, SONNET, "high", {"input": 600, "output": 100}),
+                                            (DAY, SONNET, "xhigh", {"input": 200, "output": 300}),
+                                            (NEXT_DAY, SONNET, None, {"input": 400, "output": 80})]))
+        self.assertEqual(shares(SONNET, "input"), {"high": 0.75, "xhigh": 0.25})
+        self.assertEqual(shares(SONNET, "output"), {"high": 0.25, "xhigh": 0.75})
+
+    def test_the_share_sums_a_models_buckets_over_every_day(self):
+        shares = at.effort_shares(bucketed([(DAY, SONNET, "high", {"input": 100}),
+                                            (NEXT_DAY, SONNET, "high", {"input": 200}),
+                                            (NEXT_DAY, SONNET, "low", {"input": 100})]))
+        self.assertEqual(shares(SONNET, "input"), {"high": 0.75, "low": 0.25})
+
+    def test_a_model_with_none_recorded_takes_its_familys_share(self):
+        # Opus 5.5 recorded 10 at low and 30 at max; Opus 4.8 and Opus 4.1, which the entries do not hold, are Opus.
+        shares = at.effort_shares(bucketed([(DAY, SONNET, "high", {"input": 600}),
+                                            (DAY, SONNET, "xhigh", {"input": 200}),
+                                            (DAY, OPUS, "low", {"input": 10}), (DAY, OPUS, "max", {"input": 30}),
+                                            (DAY, "claude-opus-4-8", None, {"input": 100})]))
+        for model in ("claude-opus-4-8", "claude-opus-4-1"):
+            with self.subTest(model=model):
+                self.assertEqual(shares(model, "input"), {"low": 0.25, "max": 0.75})
+
+    def test_a_family_with_none_recorded_and_a_model_of_no_family_take_every_buckets_share(self):
+        # 600 + 200 Sonnet and 200 gpt-5.4 recorded. gpt-5.5 has no family: gpt-5.4's share alone is not its share.
+        shares = at.effort_shares(bucketed([(DAY, SONNET, "high", {"input": 600}),
+                                            (DAY, SONNET, "xhigh", {"input": 200}),
+                                            (DAY, "gpt-5.4", "low", {"input": 200}),
+                                            (DAY, "gpt-5.5", None, {"input": 100}),
+                                            (DAY, "claude-opus-4-8", None, {"input": 100})]))
+        for model in ("claude-opus-4-8", "gpt-5.5"):
+            with self.subTest(model=model):
+                self.assertEqual(shares(model, "input"), {"high": 0.6, "xhigh": 0.2, "low": 0.2})
+
+    def test_a_level_that_recorded_none_of_the_counter_is_passed_over(self):
+        # Sonnet 5.5 recorded input at high only, and no output at any effort; Sonnet 4.6 recorded output at max.
+        shares = at.effort_shares(bucketed([(DAY, SONNET, "high", {"input": 100}),
+                                            (DAY, SONNET, "low", {"cache_read": 5}),
+                                            (DAY, "claude-sonnet-4-6", "max", {"output": 50})]))
+        self.assertEqual(shares(SONNET, "input"), {"high": 1.0})
+        self.assertEqual(shares(SONNET, "output"), {"max": 1.0})
+
+    def test_a_counter_no_effort_recorded_anywhere_has_no_share(self):
+        shares = at.effort_shares(bucketed([(DAY, SONNET, "high", {"input": 100}),
+                                            (DAY, OPUS, None, {"input": 50, "cache_write": 70})]))
+        self.assertIsNone(shares(OPUS, "cache_write"))
+        self.assertIsNone(shares("gpt-5.5", "output"))
+        nothing = at.effort_shares(bucketed([(DAY, "gpt-5.5", None, {"input": 100, "output": 10})]))
+        for counter in tokens.COUNTERS:
+            with self.subTest(counter=counter):
+                self.assertIsNone(nothing("gpt-5.5", counter))
+        self.assertIsNone(at.effort_shares({})(SONNET, "input"))
+
+    def test_the_very_same_shares_whatever_order_the_entries_come_in(self):
+        # 0.1 + 0.2 + 0.3 is not 0.3 + 0.2 + 0.1 to the last bit.
+        entries = bucketed([(DAY, SONNET, "high", {"input": 0.1}), (NEXT_DAY, SONNET, "high", {"input": 0.2}),
+                            ("2026-11-22", SONNET, "high", {"input": 0.3}), (DAY, SONNET, "low", {"input": 0.3}),
+                            (NEXT_DAY, SONNET, "low", {"input": 0.1}), ("2026-11-22", OPUS, "max", {"input": 0.2})])
+        expected = {model: at.effort_shares(entries)(model, "input") for model in (SONNET, OPUS, "claude-opus-4-8")}
+        self.assertEqual(set(expected[SONNET]), {"high", "low"})
+        got_back = at.effort_shares(backwards(entries))
+        self.assertEqual({model: got_back(model, "input") for model in expected}, expected)
+
+
+class TestDivideEffort(unittest.TestCase):
+    def test_a_recorded_effort_keeps_its_cell_whole(self):
+        counts = cell(input=100, output=50)
+        parts = at.divide_effort(SONNET, "high", counts, stub_shares({"input": {"low": 1.0}}))
+        self.assertEqual(parts, {"high": counts})
+        parts["high"]["input"] = 0
+        self.assertEqual(counts["input"], 100)
+
+    def test_an_unrecorded_cell_is_divided_counter_by_counter(self):
+        parts = at.divide_effort(SONNET, "unrecorded", cell(input=400, output=80),
+                                 stub_shares({"input": {"high": 0.75, "xhigh": 0.25},
+                                              "output": {"high": 0.25, "xhigh": 0.75}}))
+        self.assertEqual(rounded(parts), {"high": cell(input=300, output=20), "xhigh": cell(input=100, output=60)})
+
+    def test_the_lifetimes_of_cache_writes_follow_the_cache_writes_share(self):
+        # Input divides 3:1 and cache writes 2:3. Of the 1,000 writes 200 live five minutes, 400 an hour and 400
+        # were not said; each effort's part holds the same fractions of each.
+        parts = at.divide_effort(SONNET, "unrecorded", cell(input=100, cache_write=1000, write_5m=200, write_1h=400),
+                                 stub_shares({"input": {"high": 0.75, "low": 0.25},
+                                              "cache_write": {"high": 0.4, "low": 0.6}}))
+        self.assertEqual(rounded(parts), {"high": cell(input=75, cache_write=400, write_5m=80, write_1h=160),
+                                          "low": cell(input=25, cache_write=600, write_5m=120, write_1h=240)})
+
+    def test_a_counter_with_no_share_stays_unrecorded(self):
+        parts = at.divide_effort(SONNET, "unrecorded", cell(input=100, output=50, cache_write=30, write_5m=10),
+                                 stub_shares({"input": {"high": 1.0}}))
+        self.assertEqual(parts, {"high": cell(input=100), "unrecorded": cell(output=50, cache_write=30, write_5m=10)})
+
+    def test_with_no_share_for_any_counter_the_cell_stays_whole(self):
+        counts = cell(input=100, output=50)
+        self.assertEqual(at.divide_effort("gpt-5.5", "unrecorded", counts, stub_shares({})), {"unrecorded": counts})
+
+    def test_a_counter_of_nothing_is_not_divided(self):
+        # Input has a share but holds nothing, so the cell is not divided at all.
+        counts = cell(output=50)
+        self.assertEqual(at.divide_effort(SONNET, "unrecorded", counts, stub_shares({"input": {"high": 1.0}})),
+                         {"unrecorded": counts})
+
+    def test_the_parts_are_asked_of_the_cells_own_model(self):
+        asked = []
+        at.divide_effort(OPUS, "unrecorded", cell(input=1),
+                         lambda model, counter: asked.append((model, counter)) or {"high": 1.0})
+        self.assertEqual(asked, [(OPUS, "input")])
+
+
 if __name__ == "__main__":
     unittest.main()

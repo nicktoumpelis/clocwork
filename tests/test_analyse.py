@@ -888,18 +888,25 @@ class TestTokensByCommit(unittest.TestCase):
         # Opus 5: $6.25 a million for a five-minute write, $10 for an hour's. The first day records 250,000 of its
         # 1,000,000 writes at five minutes and 750,000 at an hour; the second records no lifetime, so its writes
         # split at that quarter: 0.25 * 6.25 + 0.75 * 10 = 9.0625 dollars a day. One Opus 5 commit a day.
+        # OpenCode recorded 1,000,000 writes of the same model, all at five minutes: $6.25. A share over the whole
+        # archive, 1,250,000 of 2,000,000 at five minutes, would make the second day 0.625 * 6.25 + 0.375 * 10 =
+        # 7.65625.
         days = {}
         tu.record(days, "2026-08-05", "claude-opus-5", {"input": 0, "output": 0, "cache_read": 0,
                                                         "cache_write": 1_000_000, "write_5m": 250_000,
                                                         "write_1h": 750_000}, effort="high")
         tu.record(days, "2026-08-06", "claude-opus-5", {"input": 0, "output": 0, "cache_read": 0,
                                                         "cache_write": 1_000_000})
+        opencode = {}
+        tu.record(opencode, "2026-08-05", "claude-opus-5", {"input": 0, "output": 0, "cache_read": 0,
+                                                            "cache_write": 1_000_000, "write_5m": 1_000_000})
         archive = {date: {"claude-code": record} for date, record in days.items()}
+        archive["2026-08-05"]["opencode"] = opencode["2026-08-05"]
         results = [commit_result(0, "2026-08-05", "Claude Opus 5", 10),
                    commit_result(1, "2026-08-06", "Claude Opus 5", 10)]
         f = self.figures(archive, results)
         self.assertEqual((f[0]["cost_usd"], f[1]["cost_usd"]), (9.0625, 9.0625))
-        self.assertAlmostEqual(an.token_summary(archive, results)["cost_usd"], 18.125)
+        self.assertAlmostEqual(an.token_summary(archive, results)["cost_usd"], 24.375)
 
     def test_the_history_as_the_attribution_sees_it(self):
         results = [
@@ -920,6 +927,243 @@ class TestTokensByCommit(unittest.TestCase):
              "churn": 0},
             {"index": 10, "hash": "c" * 40, "at": None, "day": "2026-08-06", "agent": "Cursor", "source": None,
              "churn": 4}])
+
+
+def bucket_archive(rows):
+    """An archive made as the readers make it. `rows` is [(source, date, model, effort, {counter: tokens}, turns)]:
+    the counters not given are 0 and cache-write lifetimes may be among them; a bucket whose turns are None was
+    converted from version 2 and carries none. The days' records are in the order the rows first name them."""
+    built = {}
+    for key, date, model, effort, given, turns in rows:
+        days = built.setdefault(key, {})
+        tu.record(days, date, model, {**tu.empty_counts(), **given}, turns=turns or 0, effort=effort)
+        if turns is None:
+            del days[date]["models"][model][effort or tu.UNRECORDED]["turns"]
+    archive = {}
+    for key, date, *_ in rows:
+        archive.setdefault(date, {})[key] = built[key][date]
+    return archive
+
+
+def table(t, source="claude-code"):
+    """One source's rows of a summary's by_model, {(model, effort): row}."""
+    return {(r["model"], r["effort"]): r for r in t["by_model"] if r["source"] == source}
+
+
+def backwards(value):
+    """The same nested mappings with every one of them in the opposite order."""
+    if isinstance(value, dict):
+        return {k: backwards(v) for k, v in reversed(list(value.items()))}
+    return value
+
+
+M = 1_000_000
+
+# Two measured days and one nobody measured, as in the attribution's own tests. On the first, Sonnet 5.5 changed 100
+# lines and was given the 1,200 Sonnet tokens, Opus 5.5 changed 50 and was given the 900 Opus ones; the 300 of the
+# second day landed on no commit, so every rate is scaled by 2,400 / 2,100 = 8/7. On the day nobody measured, Sonnet
+# 5.5's 70 lines are 12 x 70 x 8/7 = 960 Sonnet tokens; Opus 4.8 borrows its family's 18 a line under its own id,
+# 720; Haiku 4.5, a family never measured, the pool of 14 a line, 192 Sonnet and 144 Opus 5.5. The Codex commit has
+# no logs and the last no lines.
+HISTORY_RESULTS = [commit_result(0, DAY, "Claude Sonnet 5.5", 100), commit_result(1, DAY, "Claude Opus 5.5", 50),
+                   commit_result(2, EARLIER, "Claude Sonnet 5.5", 70),
+                   commit_result(3, EARLIER, "Claude Opus 4.8", 35),
+                   commit_result(4, EARLIER, "Claude Haiku 4.5", 21), commit_result(5, EARLIER, "Codex", 40),
+                   commit_result(6, EARLIER, "Claude Sonnet 5.5", 0)]
+
+
+def history_rows(scale=1):
+    """The history's buckets, each token `scale` tokens, as bucket_archive rows."""
+    return [("claude-code", DAY, SONNET, "high", {"input": 1200 * scale}, 1),
+            ("claude-code", DAY, OPUS, "high", {"input": 900 * scale}, 1),
+            ("claude-code", NEXT_DAY, SONNET, "high", {"input": 300 * scale}, 1)]
+
+
+class TestByModel(unittest.TestCase):
+    """The rows of the table of tokens by agent, model and effort: measured, of which the effort is estimated, and
+    estimated for the days nobody measured; the turns that counted them, and what they cost."""
+
+    def test_unrecorded_effort_follows_the_models_recorded_share_counter_by_counter(self):
+        # Day 1 Sonnet 5.5: high input 600, output 100; xhigh input 200, output 300. Day 2 Sonnet 5.5 at no recorded
+        # effort: input 400, divided 3:1 as the input was, and output 80, divided 1:3.
+        archive = bucket_archive([("claude-code", DAY, SONNET, "high", {"input": 600, "output": 100}, 1),
+                                  ("claude-code", DAY, SONNET, "xhigh", {"input": 200, "output": 300}, 1),
+                                  ("claude-code", NEXT_DAY, SONNET, None, {"input": 400, "output": 80}, 1)])
+        t = an.token_summary(archive, [])
+        rows = table(t)
+        self.assertEqual((rows[(SONNET, "high")]["tokens"], rows[(SONNET, "high")]["effort_estimated"]),
+                         (700 + 300 + 20, 320))
+        self.assertEqual((rows[(SONNET, "xhigh")]["tokens"], rows[(SONNET, "xhigh")]["effort_estimated"]),
+                         (500 + 100 + 60, 160))
+        self.assertNotIn((SONNET, "unrecorded"), rows)
+        self.assertEqual(rows[(SONNET, "high")]["label"], "Sonnet 5.5")
+
+    def test_a_model_with_none_recorded_follows_its_family_then_the_agent(self):
+        # Opus 4.8's 100 input at no recorded effort. With Opus 5.5 recorded (10 at low, 30 at max), the family's
+        # share; without, the agent's: Sonnet's 600 at high and 200 at xhigh.
+        sonnet = [("claude-code", DAY, SONNET, "high", {"input": 600}, 1),
+                  ("claude-code", DAY, SONNET, "xhigh", {"input": 200}, 1)]
+        opus = [("claude-code", DAY, OPUS, "low", {"input": 10}, 1),
+                ("claude-code", DAY, OPUS, "max", {"input": 30}, 1)]
+        unrecorded = [("claude-code", NEXT_DAY, "claude-opus-4-8", None, {"input": 100}, 1)]
+        for label, rows, expected in (("family", sonnet + opus + unrecorded, {"low": 25, "max": 75}),
+                                      ("agent", sonnet + unrecorded, {"high": 75, "xhigh": 25})):
+            with self.subTest(label):
+                found = {effort: (row["tokens"], row["effort_estimated"])
+                         for (model, effort), row in table(an.token_summary(bucket_archive(rows), [])).items()
+                         if model == "claude-opus-4-8"}
+                self.assertEqual(found, {effort: (n, n) for effort, n in expected.items()})
+
+    def test_an_agent_that_records_no_effort_keeps_one_row_a_model(self):
+        # Claude Code records an effort, which is nothing to Codex CLI's. gpt-5.5: $5 input, $30 output a million.
+        archive = bucket_archive([("claude-code", DAY, SONNET, "high", {"input": 500}, 1),
+                                  ("codex", DAY, "gpt-5.5", None, {"input": 1000, "output": 200}, 3),
+                                  ("codex", NEXT_DAY, "gpt-5.4", None, {"input": 500}, 1)])
+        rows = [r for r in an.token_summary(archive, [])["by_model"] if r["source"] == "codex"]
+        self.assertEqual([{k: v for k, v in r.items() if k != "cost_usd"} for r in rows], [
+            {"source": "codex", "label": "gpt-5.5", "model": "gpt-5.5", "effort": "unrecorded", "tokens": 1200,
+             "effort_estimated": 0, "estimated": 0, "turns": 3, "turn_tokens": 1200},
+            {"source": "codex", "label": "gpt-5.4", "model": "gpt-5.4", "effort": "unrecorded", "tokens": 500,
+             "effort_estimated": 0, "estimated": 0, "turns": 1, "turn_tokens": 500}])
+        self.assertAlmostEqual(rows[0]["cost_usd"], 0.011)
+
+    def test_estimated_days_fill_the_estimated_column(self):
+        t = an.token_summary(bucket_archive(history_rows()), HISTORY_RESULTS)
+        rows = table(t)
+        self.assertEqual((rows[(SONNET, "high")]["tokens"], rows[(SONNET, "high")]["estimated"]), (1500, 960 + 192))
+        self.assertEqual((rows[(OPUS, "high")]["tokens"], rows[(OPUS, "high")]["estimated"]), (900, 144))
+        self.assertEqual({k: rows[("claude-opus-4-8", "high")][k]
+                          for k in ("tokens", "effort_estimated", "estimated", "turns", "turn_tokens")},
+                         {"tokens": 0, "effort_estimated": 0, "estimated": 720, "turns": 0, "turn_tokens": 0})
+
+    def test_an_estimated_cell_of_no_recorded_effort_is_divided_and_priced_in_its_parts(self):
+        # Sonnet 5.5 at $2 a million input: 300M at high, 100M at xhigh and 400M at no recorded effort, all given to
+        # the day's one commit's 10 lines. The 5 lines nobody measured are 150M high, 50M xhigh and 200M unrecorded;
+        # every unrecorded part divides 3:1, measured and estimated alike.
+        archive = bucket_archive([("claude-code", DAY, SONNET, "high", {"input": 300 * M}, 1),
+                                  ("claude-code", DAY, SONNET, "xhigh", {"input": 100 * M}, 1),
+                                  ("claude-code", DAY, SONNET, None, {"input": 400 * M}, 1)])
+        results = [commit_result(0, DAY, "Claude Sonnet 5.5", 10), commit_result(1, EARLIER, "Claude Sonnet 5.5", 5)]
+        t = an.token_summary(archive, results)
+        rows = table(t)
+        self.assertEqual(sorted(rows), [(SONNET, "high"), (SONNET, "xhigh")])
+        self.assertEqual([rows[(SONNET, e)][k] for e in ("high", "xhigh") for k in ("tokens", "effort_estimated",
+                                                                                   "estimated")],
+                         [600 * M, 300 * M, 300 * M, 200 * M, 100 * M, 100 * M])
+        self.assertAlmostEqual(rows[(SONNET, "high")]["cost_usd"], 1800)
+        self.assertAlmostEqual(rows[(SONNET, "xhigh")]["cost_usd"], 600)
+        self.assertAlmostEqual(t["lifetime_cost_usd"], 2400)
+
+    def test_turns_come_only_from_buckets_that_counted_them(self):
+        # Day 1: four Sonnet turns at high, 600 tokens. Day 2: a high bucket converted from version 2, which counted
+        # none. Day 3: two turns at no recorded effort, which follow day 1's share to high, an effort they did not
+        # say they ran at, so they count neither turns nor turn tokens.
+        archive = bucket_archive([("claude-code", DAY, SONNET, "high", {"input": 300, "output": 100}, 3),
+                                  ("claude-code", DAY, SONNET, "high", {"input": 200}, 1),
+                                  ("claude-code", NEXT_DAY, SONNET, "high", {"input": 500}, None),
+                                  ("claude-code", "2026-11-22", SONNET, None, {"input": 400}, 2)])
+        row = table(an.token_summary(archive, []))[(SONNET, "high")]
+        self.assertEqual({k: row[k] for k in ("tokens", "effort_estimated", "turns", "turn_tokens")},
+                         {"tokens": 1500, "effort_estimated": 400, "turns": 4, "turn_tokens": 600})
+
+    def test_a_counter_with_no_recorded_share_stays_unrecorded_and_its_bucket_counts_no_turns(self):
+        # No output was recorded at an effort, so the unrecorded bucket's 50 output stay; its 100 input go to high.
+        # Divided in part, the bucket lands whole in no row, and its two turns count in none.
+        archive = bucket_archive([("claude-code", DAY, SONNET, "high", {"input": 600}, 1),
+                                  ("claude-code", NEXT_DAY, SONNET, None, {"input": 100, "output": 50}, 2)])
+        rows = table(an.token_summary(archive, []))
+        keys = ("tokens", "effort_estimated", "turns", "turn_tokens")
+        self.assertEqual({cell: tuple(row[k] for k in keys) for cell, row in rows.items()},
+                         {(SONNET, "high"): (700, 100, 1, 600), (SONNET, "unrecorded"): (50, 0, 0, 0)})
+
+    def test_a_divided_buckets_parts_keep_its_lifetimes_and_its_cost(self):
+        # Opus 5: $5 input, $6.25 a five-minute write and $10 an hour's, a million. Day 1: high input 3M and 2M
+        # writes at five minutes; low input 1M and 3M writes at an hour. Input divides 3:1 and writes 2:3. Day 2, no
+        # recorded effort: input 4M, writes 10M of which 2M at five minutes, 1M at an hour and 7M unsaid, which split
+        # at the source's half (4M of 8M recorded at five minutes). The high part is 3M input and 4M writes, 0.8M at
+        # five minutes, 0.4M at an hour and 2.8M unsaid: 15 + 2.2 x 6.25 + 1.8 x 10 = 46.75. The low part is 1M input
+        # and 6M writes, 1.2M, 0.6M and 4.2M: 5 + 3.3 x 6.25 + 2.7 x 10 = 52.625. The bucket whole: 20 + 5.5 x 6.25 +
+        # 4.5 x 10 = 99.375, their sum. Day 1 costs 15 + 12.5 = 27.5 at high and 5 + 30 = 35 at low.
+        archive = bucket_archive([
+            ("claude-code", "2026-08-05", "claude-opus-5", "high",
+             {"input": 3 * M, "cache_write": 2 * M, "write_5m": 2 * M}, 1),
+            ("claude-code", "2026-08-05", "claude-opus-5", "low",
+             {"input": 1 * M, "cache_write": 3 * M, "write_1h": 3 * M}, 1),
+            ("claude-code", "2026-08-06", "claude-opus-5", None,
+             {"input": 4 * M, "cache_write": 10 * M, "write_5m": 2 * M, "write_1h": 1 * M}, 1)])
+        t = an.token_summary(archive, [])
+        rows = table(t)
+        self.assertEqual(sorted(rows), [("claude-opus-5", "high"), ("claude-opus-5", "low")])
+        self.assertEqual([(rows[c]["tokens"], rows[c]["effort_estimated"]) for c in sorted(rows)],
+                         [(12 * M, 7 * M), (11 * M, 7 * M)])
+        self.assertAlmostEqual(rows[("claude-opus-5", "high")]["cost_usd"], 27.5 + 46.75)
+        self.assertAlmostEqual(rows[("claude-opus-5", "low")]["cost_usd"], 35 + 52.625)
+        self.assertAlmostEqual(t["cost_usd"], 161.875)
+
+    def test_the_rows_add_up(self):
+        # The history in millions, with a second day's bucket at no recorded effort: 100M input, which goes to high,
+        # and 300M cache writes, which no effort recorded, so they stay. Claude Code measured 2,800M, of which 2,100M
+        # landed: a scale of 4/3, which keeps every estimate whole. Codex CLI: 1,100M over its 10 lines measured, so
+        # the history's 40 Codex lines nobody measured are 4,400M. Every part is a whole number, so the rounded rows
+        # add up exactly.
+        rows = history_rows(M) + [
+            ("claude-code", NEXT_DAY, SONNET, None, {"input": 100 * M, "cache_write": 300 * M, "write_5m": 100 * M}, 1),
+            ("codex", DAY, "gpt-5.5", None, {"input": 1000 * M, "output": 100 * M}, 1)]
+        results = HISTORY_RESULTS + [commit_result(7, DAY, "Codex", 10)]
+        t = an.token_summary(bucket_archive(rows), results)
+        self.assertEqual((t["measured_total"], t["estimated_total"]), (3900 * M, 6752 * M))
+        self.assertEqual(sum(r["tokens"] for r in t["by_model"]), t["measured_total"])
+        self.assertEqual(sum(r["estimated"] for r in t["by_model"]), t["estimated_total"])
+        self.assertAlmostEqual(sum(r["cost_usd"] for r in t["by_model"]), t["lifetime_cost_usd"], places=4)
+        self.assertGreater(t["lifetime_cost_usd"], t["cost_usd"])
+        self.assertEqual([(r["source"], r["model"], r["effort"], r["tokens"] // M, r["effort_estimated"] // M,
+                           r["estimated"] // M) for r in t["by_model"]],
+                         [("claude-code", SONNET, "high", 1600, 100, 1344), ("claude-code", OPUS, "high", 900, 0, 168),
+                          ("claude-code", "claude-opus-4-8", "high", 0, 0, 840),
+                          ("claude-code", SONNET, "unrecorded", 300, 0, 0),
+                          ("codex", "gpt-5.5", "unrecorded", 1100, 0, 4400)])
+
+    def test_rows_are_ordered_by_agent_then_size(self):
+        # The history with 500 Haiku 5.5 tokens on the second day, which land nowhere: a scale of 2,900 / 2,100 =
+        # 29/21. Sonnet's 70 lines are 1,160 and Haiku 4.5's 21 are 232 Sonnet and 174 Opus 5.5; Opus 4.8's 35 are
+        # 870, more than Haiku 5.5 measured. Codex CLI's three rows of 300 are in order of model, then effort; Codex
+        # CLI comes after Claude Code, as the registry has them, though the archive names it first.
+        rows = [("codex", DAY, "gpt-5.5", "low", {"input": 300}, 1),
+                ("codex", NEXT_DAY, "gpt-5.5", "high", {"input": 300}, 1),
+                ("codex", "2026-11-22", "gpt-5.4", "high", {"input": 300}, 1)] + history_rows() + [
+                ("claude-code", NEXT_DAY, HAIKU, "low", {"input": 500}, 1)]
+        t = an.token_summary(bucket_archive(rows), HISTORY_RESULTS)
+        self.assertEqual([(r["source"], r["model"], r["effort"], r["tokens"], r["estimated"]) for r in t["by_model"]],
+                         [("claude-code", SONNET, "high", 1500, 1392), ("claude-code", OPUS, "high", 900, 174),
+                          ("claude-code", "claude-opus-4-8", "high", 0, 870), ("claude-code", HAIKU, "low", 500, 0),
+                          ("codex", "gpt-5.4", "high", 300, 0), ("codex", "gpt-5.5", "high", 300, 0),
+                          ("codex", "gpt-5.5", "low", 300, 0)])
+
+    def test_a_row_of_nothing_is_left_out_and_no_tokens_make_no_rows(self):
+        archive = bucket_archive([("claude-code", DAY, SONNET, "high", {"input": 1000}, 1),
+                                  ("claude-code", DAY, SONNET, "low", {"input": 0.4}, 1)])
+        self.assertEqual([(r["model"], r["effort"]) for r in an.token_summary(archive, [])["by_model"]],
+                         [(SONNET, "high")])
+        self.assertEqual(an.token_summary({}, [])["by_model"], [])
+
+    def test_the_very_same_rows_whatever_order_the_archive_comes_in(self):
+        # Fractions whose sums come out differently to the last bit in another order, measured and estimated.
+        archive = bucket_archive([
+            ("claude-code", DAY, SONNET, "high", {"input": 0.1 * M, "output": 0.3 * M}, 1),
+            ("claude-code", DAY, SONNET, "low", {"input": 0.2 * M, "cache_write": 0.7 * M, "write_5m": 0.1 * M}, 1),
+            ("claude-code", NEXT_DAY, SONNET, None, {"input": 0.3 * M, "output": 0.1 * M, "cache_write": 0.3 * M}, 1),
+            ("claude-code", NEXT_DAY, OPUS, None, {"input": 0.7 * M, "cache_read": 0.2 * M}, 1),
+            ("claude-code", "2026-11-22", SONNET, "high", {"input": 0.3 * M, "cache_write": 0.1 * M}, 1),
+            ("codex", DAY, "gpt-5.5", None, {"input": 0.1 * M, "output": 0.2 * M}, 1)])
+        results = [commit_result(0, DAY, "Claude Sonnet 5.5", 7), commit_result(1, NEXT_DAY, "Claude Opus 5.5", 3),
+                   commit_result(2, EARLIER, "Claude Opus 4.8", 11), commit_result(3, EARLIER, "Claude Sonnet 5.5", 13)]
+        # Sonnet at high and low; Opus 5.5 and the Opus 4.8 estimate divided to both, with their cache reads, which
+        # no effort recorded, left unrecorded; Codex CLI's one.
+        expected = an.token_summary(archive, results)["by_model"]
+        self.assertEqual(len(expected), 9)
+        for a, r in ((backwards(archive), results), (archive, results[::-1]), (backwards(archive), results[::-1])):
+            with self.subTest():
+                self.assertEqual(an.token_summary(a, r)["by_model"], expected)
 
 
 class TestCostEstimate(unittest.TestCase):

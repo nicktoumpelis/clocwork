@@ -36,6 +36,7 @@ from datetime import date, timedelta
 # the page this fixture feeds.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 from clocwork.analyse import MISC  # noqa: E402
+from clocwork.attribution import label  # noqa: E402
 
 LANGS = ["Swift", "Markdown", "Python"]
 AGENTS = [None, None, "Claude Opus 4.6", "Claude Fable 5.1", "Copilot"]
@@ -58,8 +59,54 @@ NO_TOKENS = {
     "energy_kwh": 0.0, "co2_kg": 0.0, "cost_usd": 0.0, "lifetime_cost_usd": 0.0, "unpriced_tokens": 0,
     "unpriced_estimated_tokens": 0, "tied_tokens": 0, "tied_commits": 0,
     "cache_read_share": 0.0, "output_per_line": 0, "coverage_start": None, "per_day": [], "sources": [],
-    "unmeasured_agent_commits": 0, "unmeasured_agents": [],
+    "by_model": [], "unmeasured_agent_commits": 0, "unmeasured_agents": [],
 }
+
+# Each source's rows of the table of tokens by model and effort, as parts of the source's totals: (model, effort,
+# part of its measured tokens, part of those whose effort is estimated, part of its estimated tokens, part of its
+# measured tokens that counted turns cover, dollars a million tokens). Claude Code's Opus 4.1 row is wholly
+# estimated, and its Haiku row, whose cache writes no effort recorded, has no turns, as if converted from an older
+# archive. Gemini CLI records no effort.
+MODEL_ROWS = {
+    "claude-code": [("claude-fable-5-1", "high", 0.45, 0.1, 0.35, 0.9, 2.5),
+                    ("claude-fable-5-1", "xhigh", 0.2, 0.0, 0.15, 0.95, 2.5),
+                    ("claude-opus-4-6", "high", 0.3, 0.2, 0.25, 0.8, 4.0),
+                    ("claude-haiku-4-5-20251001", "unrecorded", 0.05, 0.0, 0.05, 0.0, 0.8),
+                    ("claude-opus-4-1-20250805", "medium", 0.0, 0.0, 0.2, 0.0, 12.0)],
+    "codex": [("gpt-5.6-terra", "high", 0.7, 0.05, 0.7, 1.0, 3.0),
+              ("gpt-5.6-terra", "medium", 0.3, 0.0, 0.3, 1.0, 3.0)],
+    "gemini": [("gemini-3.5-flash", "unrecorded", 1.0, 0.0, 0.0, 1.0, 0.5)],
+}
+TOKENS_PER_TURN = 45_000
+
+
+def apportion(total, parts):
+    """`total` in whole numbers at `parts`, the remainder to the largest part, so that they add up to it."""
+    counts = [int(total * part) for part in parts]
+    counts[parts.index(max(parts))] += total - sum(counts)
+    return counts
+
+
+def model_rows(entries, cost):
+    """The tokens block's by_model rows for the sources in `entries`, as analyse.by_model writes them: each
+    source's measured and estimated totals divided at MODEL_ROWS, and costs that add up to `cost`, to rounding."""
+    rows = []
+    for entry in entries:
+        table = MODEL_ROWS[entry["key"]]
+        measured = apportion(entry["measured_total"], [r[2] for r in table])
+        estimated = apportion(entry["estimated_total"], [r[4] for r in table])
+        found = []
+        for (model, effort, _, effort_part, _, turn_part, usd), tokens, guessed in zip(table, measured, estimated):
+            turn_tokens = int(tokens * turn_part)
+            found.append({"source": entry["key"], "label": label(model), "model": model, "effort": effort,
+                          "tokens": tokens, "effort_estimated": int(tokens * effort_part), "estimated": guessed,
+                          "turns": turn_tokens // TOKENS_PER_TURN, "turn_tokens": turn_tokens,
+                          "cost_usd": (tokens + guessed) * usd / 1e6})
+        rows += sorted(found, key=lambda r: (-(r["tokens"] + r["estimated"]), r["model"], r["effort"]))
+    scale = cost / sum(r["cost_usd"] for r in rows)
+    for r in rows:
+        r["cost_usd"] = round(r["cost_usd"] * scale, 4)
+    return rows
 
 
 def source(key, label, rows, ratio, top_model):
@@ -203,6 +250,7 @@ def build(tokens=True, sources=False, crowded=False):
     tied = [c["tokens_tied"] for c in commits if c["tokens_tied"]]
     measured = sum(e["measured_total"] for e in entries)
     estimated = sum(e["estimated_total"] for e in entries)
+    lifetime_cost = 9876.0
     return {
         "languages": LANGS, "commits": commits, "first_appearances": first,
         "summary": {
@@ -220,11 +268,12 @@ def build(tokens=True, sources=False, crowded=False):
             "tokens": {
                 "method": 3, "measured_total": measured, "measured_days": len(measured_dates),
                 "estimated_total": estimated, "lifetime_total": measured + estimated, "ratio": ratio,
-                "energy_kwh": 1234.5, "co2_kg": 493.8, "cost_usd": 4321.0, "lifetime_cost_usd": 9876.0,
+                "energy_kwh": 1234.5, "co2_kg": 493.8, "cost_usd": 4321.0, "lifetime_cost_usd": lifetime_cost,
                 "unpriced_tokens": 0, "unpriced_estimated_tokens": 0,
                 "tied_tokens": sum(tied), "tied_commits": len(tied),
                 "cache_read_share": 0.913, "output_per_line": 42,
                 "coverage_start": measured_dates[0], "per_day": per_day, "sources": entries,
+                "by_model": model_rows(entries, lifetime_cost),
                 "unmeasured_agent_commits": len(unmeasured), "unmeasured_agents": unmeasured_names,
             } if tokens else dict(NO_TOKENS, unmeasured_agent_commits=len(unmeasured),
                                   unmeasured_agents=unmeasured_names),
