@@ -71,8 +71,8 @@ All notable changes to clocwork are recorded here. The format follows
   tokens go, by lines changed, to that day's commits whose trailer credits
   that model, or to all the agent's commits that day when none does. A tied
   commit gets its tied tokens whatever its trailer says, a commit with no
-  trailer and a merge included, and that does not change whether it counts
-  as AI-assisted.
+  trailer included, and that does not change whether it counts as
+  AI-assisted.
 
 - A day nobody measured is estimated commit by commit, each commit at the
   tokens per line changed, by model, effort and counter, that the commits

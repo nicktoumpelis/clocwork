@@ -271,7 +271,7 @@ section('the note says how the estimate and the cost were made');
     'giving the same name in their trailer were given on its measured days, or, for a name given none there, at the rate of ' +
     'its model family, else at the rate across all its commits; a rate measured over few lines leans on the wider one. ' +
     'Every rate is scaled so that the rate across all its commits ' +
-    'is its measured tokens over the lines they changed on those days: ' + int.format(Math.round(s.ratio)) + ' tokens per line changed. ';
+    'is its measured tokens over the lines they changed on its measured days: ' + int.format(Math.round(s.ratio)) + ' tokens per line changed. ';
   const oneRate = s => 'Its earlier days are estimated at ' + int.format(Math.round(s.ratio)) +
     ' tokens per line changed in commits credited to ' + s.label + ', calibrated only on its measured window';
   const OLD_COST = /cache reads and writes at their own rates, and scales with the same ceiling: it is what/;
@@ -300,9 +300,9 @@ section('the note on a source without a rate');
 {
   // A source whose agents changed no line on its measured days has no rate. Under method 3 the tokens tied to a
   // commit's own session still reach that commit, whatever its trailer says, and only Claude Code's records hold ties.
-  const tiedText = s => 'No commit credited to ' + s.label + ' changed a line on those days, so only the tokens tied to a ' +
+  const tiedText = s => 'No commit credited to ' + s.label + ' changed a line on its measured days, so only the tokens tied to a ' +
     'commit\u2019s own session reach a commit, and no earlier day is estimated for it. ';
-  const noneText = s => 'No commit credited to ' + s.label + ' changed a line on those days, so its tokens land on no commit and ' +
+  const noneText = s => 'No commit credited to ' + s.label + ' changed a line on its measured days, so its tokens land on no commit and ' +
     'no earlier day is estimated for it. ';
   const unrated = edit => load({ raw: R => { R.summary.tokens.sources.forEach(s => { s.ratio = 0; }); R.summary.tokens.ratio = 0; edit(R); } });
   const S = T.sources || [];

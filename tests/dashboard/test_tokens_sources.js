@@ -19,7 +19,7 @@ check(note.indexOf('Across the agents with a rate, that is ' + new Intl.NumberFo
 // Under method 3 each source with a rate states it as the rate across its agents, in its own sentence.
 const rated = T.sources.filter(s => s.ratio);
 check(T.method >= 3 && rated.length === 2, 'sanity: two sources with a rate, under method 3 (' + rated.length + ')');
-check(rated.every(s => note.indexOf(s.label + ': ') >= 0 && note.indexOf('on those days: ' +
+check(rated.every(s => note.indexOf(s.label + ': ') >= 0 && note.indexOf('on its measured days: ' +
         new Intl.NumberFormat('en-US').format(Math.round(s.ratio)) + ' tokens per line changed.', note.indexOf(s.label + ': ')) > 0),
       'each source with a rate gives its rate across its agents, after its name');
 

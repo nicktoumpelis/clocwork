@@ -326,9 +326,8 @@ def profiles(key, entries, commits, shares):
     every measured agent was given some; an agent given none borrows a rate (see `Profiles.of`), and then they give
     back more. That holds only when no rate is blended with its parent's (`Profiles.of`), and at the default
     SMALL_SAMPLE_LINES every own and family rate is. When those commits were given nothing at all (every token was
-    tied to a merge or to a commit with no trailer, say), the pooled rate is everything `key` measured, summed over
-    its days in date order, over the lines they changed: the reader's tokens per line. With no such commit there is
-    no rate."""
+    tied to commits with no trailer, say), the pooled rate is everything `key` measured, summed over its days in
+    date order, over the lines they changed: the reader's tokens per line. With no such commit there is no rate."""
     made = sorted((c for c in commits if c["source"] == key and c["churn"] > 0 and c["day"] in entries),
                   key=lambda c: c["index"])
     agent_of = {}

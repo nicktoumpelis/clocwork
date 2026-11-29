@@ -145,7 +145,11 @@ section('tokens column');
     check(RAW.commits.every(c => !c[8] || c[9] === 'm' || c[9] === 'e'), 'every commit with tokens carries its kind');
   }
   check(rows().every(r => cells(r)[7] === expected(rawOf(r))), 'token cells show the attributed figure, approximate on estimated days, blank when none');
-  check(rows().some(r => cells(r)[7] !== '') && rows().filter(r => cells(r)[3] === MISC).every(r => cells(r)[7] === ''), 'AI commits carry tokens, merges do not');
+  check(rows().some(r => cells(r)[7] !== ''), 'AI commits carry tokens');
+  // A tie names the commit a session made, whatever its trailer, so a merge carries tokens only when one is tied to it.
+  const merges = rows().filter(r => cells(r)[3] === MISC);
+  const untied = merges.filter(r => !(rawOf(r)[11] > 0));
+  check(untied.length > 0 && untied.every(r => cells(r)[7] === ''), 'merges with no tied tokens carry none (' + untied.length + ' of ' + merges.length + ')');
   // What a title must say follows from the commit's own tokens (c[8]), kind (c[9]) and tied tokens (c[11]): the
   // exact count always, its own session when some are tied, and the kind of day when some are its share of one.
   const withTokens = rows().filter(r => cells(r)[7] !== '');

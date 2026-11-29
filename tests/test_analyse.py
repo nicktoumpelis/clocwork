@@ -2086,7 +2086,7 @@ class TestReviewOnRun(unittest.TestCase):
         rows = dict(rows)
         self.assertEqual(rows["archive"],
                          "2 days, 4,000 tokens (was 3,900); the version 2 archive is kept as token_usage.v2.json")
-        # The fixture's one Claude commit was made on no archived day, and none of its commits on those days: no rate.
+        # The fixture's one Claude commit was made on a day the archive does not hold: Claude Code has no rate.
         self.assertEqual(rows["estimated"], "12,345 -> 0 tokens")
         self.assertEqual(rows["measured"], f"$1.50 -> ${data['summary']['tokens']['cost_usd']:,.2f}")
         self.assertEqual(data["summary"]["tokens"]["method"], 3)

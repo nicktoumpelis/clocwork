@@ -1072,14 +1072,20 @@ def review_rows(previous, tokens, archive_days, kept=None):
 
 
 def unmeasured_agents(results, measured_keys):
-    """How many AI-attributed commits carry no token figure, and by whom.
+    """How many AI-attributed commits no rate can price, and by whom.
 
     `measured_keys` are the sources with a rate to price their commits at:
     archived tokens on days their agents changed lines. A commit is
     unmeasured when its agent has no source, or its source has no rate: no
     logs for this repository, logs only for days its agents changed nothing,
-    or logs that recorded no tokens. Known sources are named by their label, so a history of
-    Claude models reads as "Claude Code".
+    or logs that recorded no tokens. Known sources are named by their label,
+    so a history of Claude models reads as "Claude Code".
+
+    These are not quite the commits that carry no token figure. A tie gives
+    one to the commit it names, one counted here included. And a commit not
+    counted here carries none when it changed no lines, or when it was made
+    on a measured day whose tokens all went to other commits: tied to them,
+    or of models that only other commits of the day credit.
     """
     count, names = 0, set()
     for r in results:

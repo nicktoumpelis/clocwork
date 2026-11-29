@@ -406,22 +406,31 @@ holds beyond the ties met in the history, and it goes model by model: each
 model's tokens go, by lines changed, to that day's commits of the agent
 whose trailer credits that model, or to all of them when none does. A tied
 commit gets its tied tokens whatever its trailer says, a commit with no
-trailer and a merge included; that does not change whether it counts as
-AI-assisted. The rest of a day goes only to the commits of the agent whose
-logs measured it, and only to those that changed lines. Days here are UTC
-days, because that is how every agent's logs are archived: a commit made
+trailer included; that does not change whether it counts as AI-assisted. The
+scan ties tokens only to commits that are not merges, so a merge gets them
+only in the rare case that it was made at the author time of a tied commit
+rewritten since. The rest of a day goes only to the commits of the agent
+whose logs measured it, and only to those that changed lines. Days here are
+UTC days, because that is how every agent's logs are archived: a commit made
 at 00:30 in UTC+2 takes its share from the previous UTC day, though the page
-lists it under its author's local date. A commit that no tie names carries
-no token figure when:
+lists it under its author's local date. An AI-credited commit that no tie
+names carries no token figure when:
 
 - its agent's logs are not read (Cursor, Devin, aider, Gemini Code Assist or
-  any other), or
-- they cover no day on which that agent's commits changed lines.
+  any other),
+- they cover no day on which that agent's commits changed lines, so there is
+  no rate to estimate it at,
+- it changed no lines, or
+- it was made on a day its agent's logs measured, and every token of that day
+  went to other commits: tied to them, or of models that only other commits
+  of the day credit.
 
-Such a commit is never priced at another agent's rate. When the repository
-has token data, the run summary counts the AI-credited commits that carry no
-figure and names their agents. Gemini Code Assist is the name for `gemini-code-assist[bot]`,
-which GitHub credits when one of its review suggestions is accepted.
+A tie gives its tokens to the commit it names, whichever of these it is. A
+commit of the first two kinds is never priced at another agent's rate. When
+the repository has token data, the run summary counts the AI-credited
+commits of those two kinds, tied or not, and names their agents. Gemini Code
+Assist is the name for `gemini-code-assist[bot]`, which GitHub credits when
+one of its review suggestions is accepted.
 
 A day the archive does not cover for an agent, but on which that agent's
 commits changed lines, is estimated commit by commit; a record that holds no
@@ -445,10 +454,10 @@ leans mostly on the wider rate, and well above it, it is nearly its own. A
 family's rate is blended with the rate across all the agent's commits in the
 same way. Every rate of an agent is scaled by one factor, so that the rate
 across its commits is its measured tokens over the lines its commits changed
-on the measured days: tokens tied to a merge or to a commit with no trailer,
-and a day's tokens that reached no commit, were still spent on the work. The
-run summary gives the rate across every agent that has one, per AI line on
-measured days.
+on the measured days: tokens tied to a commit with no trailer, and a day's
+tokens that reached no commit, were still spent on the work. The run summary
+gives the rate across every agent that has one, per AI line on measured
+days.
 
 The result is priced at API list prices: each measured day at the prices in
 force on it, and each estimated commit model by model, at the prices in force
