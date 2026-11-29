@@ -524,15 +524,16 @@ class TestEstimated(unittest.TestCase):
         shares = at.attribute("claude-code", entries, commits)
         self.assertAlmostEqual(sum(at.total(s.mix) for s in shares if s.kind == "e"), 2016)
 
-    def test_nothing_measured_on_a_day_with_lines_means_no_estimate(self):
-        # The first: the measured day has no commit at all. The second: its one commit with lines is given nothing,
-        # because the day's tokens are all tied to a merge.
+    def test_no_own_commit_with_lines_on_a_measured_day_means_no_estimate(self):
+        # The first: the measured day has no commit at all. The second: the agent's one commit there changed no lines,
+        # and the day's tokens are all tied to a merge.
         cases = {
             "no commit": ({DAY: rec([(SONNET, "high", 500)])},
                           [commit(0, "Claude Sonnet 5.5", 10, day=EARLIER)]),
-            "all tied to a merge": ({DAY: rec([(SONNET, "high", 500)], {HA: (T, [(SONNET, "high", 500)])})},
-                                    [commit(0, None, 0, hash=HA, source=None), commit(1, "Claude Sonnet 5.5", 30),
-                                     commit(2, "Claude Sonnet 5.5", 10, day=EARLIER)]),
+            "all tied to a merge, no lines": ({DAY: rec([(SONNET, "high", 500)], {HA: (T, [(SONNET, "high", 500)])})},
+                                              [commit(0, None, 0, hash=HA, source=None),
+                                               commit(1, "Claude Sonnet 5.5", 0),
+                                               commit(2, "Claude Sonnet 5.5", 10, day=EARLIER)]),
         }
         for label, (entries, commits) in cases.items():
             with self.subTest(label):
@@ -540,6 +541,28 @@ class TestEstimated(unittest.TestCase):
                 self.assertIsNone(p.of("Claude Sonnet 5.5"))
                 self.assertIsNone(p.of("Claude Opus 4.8"))
                 self.assertEqual(at.estimated("claude-code", entries, commits, p), [])
+
+    def test_with_nothing_landed_on_its_own_commits_every_agent_takes_the_whole_measured_mix_per_line(self):
+        # All 900 Sonnet tokens of the measured day are tied to a commit with no trailer, so the agent's own commit
+        # there, 30 lines, is given nothing. Every agent then takes the 900 over those 30 lines, 30 a line, under
+        # the record's own model and effort: 300 for 10 lines, 600 for Opus 4.8's 20, which no family level covers.
+        entries = {DAY: rec([(SONNET, "high", 900)], {HA: (T, [(SONNET, "high", 900)])})}
+        commits = [commit(0, None, 40, hash=HA, source=None), commit(1, "Claude Sonnet 5.5", 30),
+                   commit(2, "Claude Sonnet 5.5", 10, day=EARLIER), commit(3, "Claude Opus 4.8", 20, day=EARLIER)]
+        shares = at.attribute("claude-code", entries, commits)
+        self.assertEqual(estimates(shares), {2: {(SONNET, "high"): 300}, 3: {(SONNET, "high"): 600}})
+        self.assertEqual(got(shares, 0, "t"), 900)
+        self.assertEqual(got(shares, 1), 0)
+
+    def test_the_whole_measured_mix_is_summed_over_every_measured_day(self):
+        # Two measured days, every token tied to a merge; the own commit of the first changed 50 lines. 1,000 Sonnet
+        # and 500 Opus over 50 lines is 20 and 10 a line.
+        entries = {DAY: rec([(SONNET, "high", 1000)], {HA: (T, [(SONNET, "high", 1000)])}),
+                   NEXT_DAY: rec([(OPUS, "low", 500)], {HA: (T, [(OPUS, "low", 500)])})}
+        commits = [commit(0, None, 0, hash=HA, source=None), commit(1, "Claude Sonnet 5.5", 50),
+                   commit(2, "Claude Sonnet 5.5", 5, day=EARLIER)]
+        self.assertEqual(estimates(at.attribute("claude-code", entries, commits)),
+                         {2: {(SONNET, "high"): 100, (OPUS, "low"): 50}})
 
     def test_a_relabelled_helper_keeps_its_own_name(self):
         # Opus 5.5 was also given the 150 Haiku tokens, which no commit credits: 18 and 3 a line. In Opus 4.8's borrowed

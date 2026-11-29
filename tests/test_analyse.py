@@ -595,14 +595,19 @@ class TestTokenSummary(unittest.TestCase):
         self.assertEqual(t["output_per_line"], 10)      # 500 output over 50 lines changed
         self.assertEqual(t["coverage_start"], "2026-08-06")
 
-    def test_cost_follows_the_token_ceiling(self):
+    def test_the_lifetime_cost_adds_the_estimated_commit_priced_as_its_own_model(self):
         t = an.token_summary(self.archive(), self.results())
         # Opus 5: 500 output at $25/MTok plus 4,500 cache reads at $0.50/MTok.
         self.assertAlmostEqual(t["cost_usd"], 0.0125 + 0.00225)
-        # The estimated commit, by Opus 4.5, is priced as Opus 4.5, which costs what Opus 5 does, and holds the
-        # measured day's mix twice over: 5,000 measured tokens against a 15,000 lifetime ceiling, three times the cost.
-        self.assertAlmostEqual(t["lifetime_cost_usd"], t["cost_usd"] * t["lifetime_total"] / t["measured_total"])
         self.assertEqual(t["unpriced_tokens"], 0)
+        # The measured day is 10 output and 90 cache reads a line. The estimated commit's 100 lines are 1,000 output
+        # and 9,000 cache reads of Opus 4.5, which costs what Opus 5 does: 0.025 + 0.0045.
+        self.assertAlmostEqual(t["lifetime_cost_usd"], 0.01475 + 0.0295)
+        # Opus 4.1 costs three times as much ($75 output, $1.50 cache read): 0.075 + 0.0135, where scaling the
+        # measured cost by the token ceiling would still give 0.04425.
+        results = self.results()
+        results[0]["agent"] = "Claude Opus 4.1"
+        self.assertAlmostEqual(an.token_summary(self.archive(), results)["lifetime_cost_usd"], 0.01475 + 0.0885)
 
     def test_commits_meet_token_days_in_utc(self):
         # Token days are UTC days; a commit's date is its author's local one.
@@ -851,6 +856,50 @@ class TestTokensByCommit(unittest.TestCase):
                                commit_result(5, EARLIER, "Claude Sonnet 5.5", 0)]
         self.assertEqual(sorted(self.figures(ARCHIVE_A, results)), [0, 1, 2])
         self.assertEqual(self.figures({}, results), {})
+
+    def test_a_commit_without_any_date_is_measured_by_no_source(self):
+        # Without a day the commit cannot meet a measured day, and must not be estimated under the date "".
+        results = [{"index": 0, "date": "", "agent": "Claude Sonnet 5.5", "lines": {"Swift": [10, 0, 0, 0, 0, 0]}},
+                   commit_result(1, DAY, "Claude Sonnet 5.5", 10)]
+        self.assertEqual([(c["day"], c["source"]) for c in an.history_commits(results)],
+                         [("", None), (DAY, "claude-code")])
+        archive = claude_archive({DAY: ([(SONNET, "high", 1000)], {})})
+        self.assertEqual(sorted(self.figures(archive, results)), [1])
+        self.assertEqual(an.token_summary(archive, results)["per_day"], [[DAY, 1000, "m"]])
+
+    def test_a_tie_and_an_estimate_are_each_priced_on_their_own_day(self):
+        # A made-up price change: Sonnet 5.5's input costs $3 a million from 2026-11-15, $2 before. The measured day,
+        # 2026-11-20, holds 1,000,000 Sonnet tokens, 400,000 of them tied to commit 1, made on 2026-11-10. The 600,000
+        # left go to commit 0's 10 lines: $1.80. 1,000,000 over the 600,000 that landed on the day's commits is
+        # 100,000 a line, so commit 1's 20 lines are 2,000,000 estimated. Its tie is priced on the record's day, at
+        # $3: $1.20; its estimate on its own day, at $2: $4.
+        later = {"input": 3.0, "cache_write": 6.0, "cache_read": 0.15, "output": 15.0}
+        archive = claude_archive({DAY: ([(SONNET, "high", 1_000_000)], {HASH_A: [(SONNET, "high", 400_000)]})})
+        results = [commit_result(0, DAY, "Claude Sonnet 5.5", 10),
+                   commit_result(1, EARLIER, "Claude Sonnet 5.5", 20, HASH_A)]
+        with mock.patch.dict(an.PRICE_CHANGES, {"claude-sonnet-5-5": [("2026-11-15", later)]}):
+            f = self.figures(archive, results)
+            t = an.token_summary(archive, results)
+        self.assertEqual((f[0]["cost_usd"], f[1]["cost_usd"]), (1.8, 5.2))
+        self.assertAlmostEqual(t["cost_usd"], 3.0)
+        self.assertAlmostEqual(t["lifetime_cost_usd"], 7.0)
+
+    def test_a_commits_unsaid_cache_writes_take_the_sources_recorded_share(self):
+        # Opus 5: $6.25 a million for a five-minute write, $10 for an hour's. The first day records 250,000 of its
+        # 1,000,000 writes at five minutes and 750,000 at an hour; the second records no lifetime, so its writes
+        # split at that quarter: 0.25 * 6.25 + 0.75 * 10 = 9.0625 dollars a day. One Opus 5 commit a day.
+        days = {}
+        tu.record(days, "2026-08-05", "claude-opus-5", {"input": 0, "output": 0, "cache_read": 0,
+                                                        "cache_write": 1_000_000, "write_5m": 250_000,
+                                                        "write_1h": 750_000}, effort="high")
+        tu.record(days, "2026-08-06", "claude-opus-5", {"input": 0, "output": 0, "cache_read": 0,
+                                                        "cache_write": 1_000_000})
+        archive = {date: {"claude-code": record} for date, record in days.items()}
+        results = [commit_result(0, "2026-08-05", "Claude Opus 5", 10),
+                   commit_result(1, "2026-08-06", "Claude Opus 5", 10)]
+        f = self.figures(archive, results)
+        self.assertEqual((f[0]["cost_usd"], f[1]["cost_usd"]), (9.0625, 9.0625))
+        self.assertAlmostEqual(an.token_summary(archive, results)["cost_usd"], 18.125)
 
     def test_the_history_as_the_attribution_sees_it(self):
         results = [
@@ -1215,6 +1264,25 @@ class TestCostEstimate(unittest.TestCase):
     def test_empty_archive_costs_nothing(self):
         self.assertEqual(an.cost_estimate({}), {"measured_usd": 0.0, "unpriced_tokens": 0})
 
+    def test_the_cost_is_the_same_whatever_order_the_archive_comes_in(self):
+        # Opus 5 input at $5 a million: 20,000, 40,000 and 60,000 tokens cost 0.1, 0.2 and 0.3, whose float sum
+        # depends on the order it is made in (0.1 + 0.2 + 0.3 is not 0.3 + 0.2 + 0.1). Three days, and one day of
+        # three buckets.
+        def bucket(n):
+            return {"turns": 1, "input": n, "output": 0, "cache_read": 0, "cache_write": 0}
+        days = {f"2026-08-0{i + 1}": {"turns": 1, "models": {"claude-opus-5": {"high": bucket(n)}}}
+                for i, n in enumerate((20_000, 40_000, 60_000))}
+        one_day = {"2026-08-01": {"turns": 3, "models": {
+            "claude-opus-5": {"high": bucket(20_000), "low": bucket(40_000)},
+            "claude-opus-5[1m]": {"high": bucket(60_000)}}}}
+
+        def backwards(value):
+            return {k: backwards(v) for k, v in reversed(list(value.items()))} if isinstance(value, dict) else value
+        for label, archive in (("days", days), ("buckets", one_day)):
+            with self.subTest(label):
+                self.assertEqual(an.cost_estimate(archive)["measured_usd"],
+                                 an.cost_estimate(backwards(archive))["measured_usd"])
+
     def test_one_cell_is_priced_on_its_date_with_the_share_it_is_given(self):
         # Opus 5: $5 input, $6.25 a five-minute write and $10 an hour's. Writes with no lifetime split at the share.
         cell = {"input": 1_000_000, "output": 0, "cache_read": 0, "cache_write": 1_000_000}
@@ -1408,6 +1476,17 @@ class TestPerSource(unittest.TestCase):
         self.assertEqual(source["per_day"], [[EARLIER, 300, "e"], [DAY, 2100, "m"]])
         self.assertEqual((t["estimated_total"], t["per_day"]), (300, [[EARLIER, 300, "e"], [DAY, 2100, "m"]]))
         self.assertEqual(self.split(archive, results), {0: 1200, 1: 900, 2: 120, 3: 180})
+
+    def test_a_source_whose_tokens_all_landed_elsewhere_estimates_at_its_ratio(self):
+        # All 900 tokens of the measured day are tied to a commit with no trailer; the agent's own commit there changed
+        # 30 lines and is given nothing. The ratio, 900 over 30, still prices the day nobody measured: 10 lines, 300.
+        archive = claude_archive({DAY: ([(SONNET, "high", 900)], {HASH_A: [(SONNET, "high", 900)]})})
+        results = [commit_result(0, DAY, None, 40, HASH_A), commit_result(1, DAY, "Claude Sonnet 5.5", 30),
+                   commit_result(2, EARLIER, "Claude Sonnet 5.5", 10)]
+        t = an.token_summary(archive, results)
+        self.assertEqual((t["sources"][0]["ratio"], t["estimated_total"]), (30.0, 300))
+        self.assertEqual({i: (f["tokens"], f["token_kind"]) for i, f in self.figures(archive, results).items()},
+                         {0: (900, "m"), 2: (300, "e")})
 
     def test_an_estimate_that_rounds_to_nothing_leaves_its_day_out(self):
         # 1 token over 100 lines is 0.01 a line: the 10 lines of the day nobody measured are 0.1 of a token.

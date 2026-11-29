@@ -6,8 +6,8 @@ tokens tied to a commit the same way. This module names the things the rest of t
 decides what the archive itself settles: on a day an agent's usage was measured, each archived tie is given to the
 commit it was spent on (`meet`), and the rest of the day goes to that day's commits by the lines they changed
 (`measured`). A commit of a day nobody measured is estimated from what its own agent spent a line on the measured days,
-by model, effort and counter, or from its family's or every agent's rate when its agent was never measured
-(`profiles`, `estimated`); `attribute` gives both.
+by model, effort and counter, or from its family's or every agent's rate when its agent was never measured or its
+own commits there were given nothing (`profiles`, `estimated`); `attribute` gives both.
 
 A mix is that table: `{(model, effort): {key: count}}`, where every cell holds all of KEYS (the four counters and the
 two parts of `cache_write` that a bucket may carry), so that sums and differences need no case for a missing key. A
@@ -222,16 +222,18 @@ def measured(key, entries, commits):
 
 class Profiles:
     """What one archive reader's agents spent a line changed, as `profiles` measured it: `of(agent)` is a mix per line,
-    or None for every agent when nothing measured landed on a commit of theirs.
+    or None for every agent when none of them changed lines on a measured day.
 
     `received` holds, for each agent with a commit that changed lines on a measured day (in order of its first such
     commit), the mix its commits were given there, and `lines` the lines they changed; `scale` is the factor that
-    makes those rates give back all the reader measured."""
+    makes those rates give back all the reader measured. `whole`, given when those commits were given nothing at
+    all, is everything the reader measured: the pooled rate is then that over the lines they changed."""
 
-    def __init__(self, received, lines, scale):
+    def __init__(self, received, lines, scale, whole=None):
         self._received = received
         self._lines = lines
         self._scale = scale
+        self._whole = whole
 
     def of(self, agent):
         """The mix per line `agent` is estimated at, as a new mix. An agent whose own commits on measured days, under
@@ -240,7 +242,9 @@ class Profiles:
         tokens, with each one's cells for the model it credits put under the agent's own id, so that an older model
         is priced as itself; cells of a helper model keep their name. Failing that, the pooled rate of every measured
         agent, as measured. A level that holds no tokens is no rate: an agent whose trailer names one model on days
-        the archive holds only another was given nothing there, but its lines did not cost nothing."""
+        the archive holds only another was given nothing there, but its lines did not cost nothing. When no measured
+        agent was given anything, no own or family level holds tokens, and every agent takes the pooled rate of the
+        whole measured mix, under the model ids the archive recorded."""
         if self._scale is None:
             return None
         if self._holds([agent]):
@@ -250,6 +254,10 @@ class Profiles:
             family = [other for other in self._received if (model_of_agent(other) or (None,))[0] == read[0]]
             if self._holds(family):
                 return self._per_line(family, id_of_agent(agent))
+        if self._whole is not None:
+            rate = {}
+            add(rate, self._whole, 1 / sum(self._lines[agent] for agent in self._received))
+            return rate
         return self._per_line(list(self._received))
 
     def _holds(self, agents):
@@ -282,7 +290,9 @@ def profiles(key, entries, commits, shares):
     the ones those commits were given. The pooled rate is then the measured tokens over the lines those commits
     changed, and the measured days' commits estimated at their agents' rates give back every measured token whenever
     every measured agent was given some; an agent given none borrows a rate (see `Profiles.of`), and then they give
-    back more. With nothing given to those commits there is no rate."""
+    back more. When those commits were given nothing at all (every token was tied to a merge or to a commit with no
+    trailer, say), the pooled rate is everything `key` measured, summed over its days in date order, over the lines
+    they changed: the reader's tokens per line. With no such commit there is no rate."""
     made = sorted((c for c in commits if c["source"] == key and c["churn"] > 0 and c["day"] in entries),
                   key=lambda c: c["index"])
     agent_of = {}
@@ -296,8 +306,15 @@ def profiles(key, entries, commits, shares):
         if share.kind in ("t", "m") and share.index in agent_of:
             add(received[agent_of[share.index]], share.mix)
     landed = sum(total(mix) for mix in received.values())
-    spent = sum(total(mix_of(entries[date]["models"])) for date in sorted(entries))
-    return Profiles(received, lines, spent / landed if landed > 0 else None)
+    if landed > 0:
+        spent = sum(total(mix_of(entries[date]["models"])) for date in sorted(entries))
+        return Profiles(received, lines, spent / landed)
+    if not made:
+        return Profiles(received, lines, None)
+    whole = {}
+    for date in sorted(entries):
+        add(whole, mix_of(entries[date]["models"]))
+    return Profiles(received, lines, 1.0, whole)
 
 
 def estimated(key, entries, commits, profiles):
