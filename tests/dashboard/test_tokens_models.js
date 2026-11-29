@@ -1,6 +1,6 @@
 // tests/dashboard/test_tokens_models.js
 // The table of tokens by model and effort under the token chart, and the
-// sentence about cost in the chart's note. Every figure the page shows is
+// sentences about the estimate and the cost in the chart's note. Every figure the page shows is
 // compared with a figure computed here, from summary.tokens.by_model, with
 // this file's own Intl formatters: never with another cell, never with
 // anything the page computed.
@@ -11,7 +11,7 @@ const { checkAbsent } = require('./tokens_absent');
 
 const DASH = '—';
 const HEADING = 'Tokens by model and effort';
-const COST_SENTENCE = /Cache writes are priced by how long they live, and days nobody measured are priced per model\./;
+const COST_SENTENCE = /cache reads at their own rate and cache writes by how long they live, and each estimated commit model by model at the prices of its own day: it is what/;
 
 const formats = locale => ({
   compact: new Intl.NumberFormat(locale, { notation: 'compact', maximumSignificantDigits: 3 }),
@@ -260,16 +260,38 @@ section('an agent the sources do not list');
   check(body.children.filter((tr, i) => i < rows.length && rows[i].source === 'claude-code').every(tr => texts(tr)[0] === 'Claude Code'), 'and the others keep their labels');
 }
 
-section('the cost note');
+section('the note says how the estimate and the cost were made');
 {
-  // Only a block made under method 3 was priced that way; a real workspace may hold an older one.
-  if (!real) check(T.method >= 3, 'sanity: the fixture\u2019s block was made under method 3');
-  check(COST_SENTENCE.test(page.byId('tokenNote').textContent) === (T.method >= 3), 'the note says how cost is priced, for a block priced that way');
-  check(/subscription charges/.test(page.byId('tokenNote').textContent) && /prompt length/.test(page.byId('tokenNote').textContent),
-        'and keeps what it said before');
-  // Output written before the cost was priced this way must not claim it was.
-  const old = load({ raw: R => { R.summary.tokens.method = 2; } });
-  check(!COST_SENTENCE.test(old.byId('tokenNote').textContent), 'a block made under an earlier method does not claim it');
+  // Method 3 estimates each commit at its own agent's rate and prices it model by model; earlier output estimated
+  // a source's commits at its one rate and scaled the measured cost. A real workspace may hold either.
+  const int = new Intl.NumberFormat('en-US');
+  const rated = (T.sources || []).filter(s => s.ratio);
+  if (!real) check(T.method >= 3 && rated.length > 0, 'sanity: the fixture\u2019s block was made under method 3, with a rate (' + rated.length + ')');
+  const perAgent = s => 'Its earlier days are estimated commit by commit, at the tokens per line changed that the commits crediting ' +
+    'the same agent were given on its measured days, or, for an agent given none there, its model family\u2019s rate, else the ' +
+    'rate across them all: ' + int.format(Math.round(s.ratio)) + ' tokens per line changed. ';
+  const oneRate = s => 'Its earlier days are estimated at ' + int.format(Math.round(s.ratio)) +
+    ' tokens per line changed in commits credited to ' + s.label + ', calibrated only on its measured window';
+  const OLD_COST = /cache reads and writes at their own rates, and scales with the same ceiling: it is what/;
+  const kept = (name, note) => check(/subscription charges/.test(note) && /prompt length/.test(note) && /upper bound/.test(note),
+                                     name + ': the rest of the note is as it was');
+  function checkNew(name, note) {
+    check(COST_SENTENCE.test(note) && !OLD_COST.test(note), name + ': the cost is priced model by model, and not scaled');
+    check(rated.every(s => note.indexOf(perAgent(s)) >= 0), name + ': each source with a rate is estimated per agent, at its rate across them all');
+    check(note.indexOf('estimated at ') < 0, name + ': no source is said to be estimated at one rate');
+    kept(name, note);
+  }
+  function checkOld(name, note) {
+    check(OLD_COST.test(note) && !COST_SENTENCE.test(note), name + ': the cost scales with the ceiling, and is not said to be priced per model');
+    check(rated.every(s => note.indexOf(oneRate(s)) >= 0), name + ': each source with a rate is estimated at that one rate');
+    check(note.indexOf('commit by commit') < 0 && note.indexOf('model family') < 0, name + ': no estimate is said to be per agent');
+    kept(name, note);
+  }
+  (T.method >= 3 ? checkNew : checkOld)('this block, method ' + T.method, page.byId('tokenNote').textContent);
+  // Output written under an earlier method, or before the method was written, keeps the wording true of it.
+  checkOld('method 2', load({ raw: R => { R.summary.tokens.method = 2; } }).byId('tokenNote').textContent);
+  checkOld('no method', load({ raw: R => { delete R.summary.tokens.method; } }).byId('tokenNote').textContent);
+  checkNew('method 4', load({ raw: R => { R.summary.tokens.method = 4; } }).byId('tokenNote').textContent);
 }
 
 section('without by_model');

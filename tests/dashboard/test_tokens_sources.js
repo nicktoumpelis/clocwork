@@ -16,6 +16,12 @@ check(/No commit credited to Gemini CLI changed a line[^.]*land on no commit/.te
 check(note.indexOf('adds no co-author trailer') > 0, 'and why');
 check(note.indexOf('Gemini CLI: ' + new Intl.NumberFormat('en-US').format(2000000) + ' tokens across 1 day from ') >= 0, 'one day is a day, not days');
 check(note.indexOf('Across the agents with a rate, that is ' + new Intl.NumberFormat('en-US').format(700)) > 0, 'the blended rate is stated');
+// Under method 3 each source with a rate states it as the rate across its agents, in its own sentence.
+const rated = T.sources.filter(s => s.ratio);
+check(T.method >= 3 && rated.length === 2, 'sanity: two sources with a rate, under method 3 (' + rated.length + ')');
+check(rated.every(s => note.indexOf(s.label + ': ') >= 0 && note.indexOf('else the rate across them all: ' +
+        new Intl.NumberFormat('en-US').format(Math.round(s.ratio)) + ' tokens per line changed.', note.indexOf(s.label + ': ')) > 0),
+      'each source with a rate gives its rate across its agents, after its name');
 
 section('the tokens column follows each commit\u2019s own kind');
 const dayKind = {};

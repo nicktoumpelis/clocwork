@@ -123,7 +123,8 @@ def summary_rows(summary, first_appearances, branch):
     if t["measured_total"]:
         rest = ["lifetime", f"{compact(t['measured_total'])} measured over {t['measured_days']} days"]
         plain = (f"Tokens: {t['lifetime_total']:,} lifetime ({t['measured_total']:,} measured over "
-                 f"{t['measured_days']} days, {t['estimated_total']:,} estimated at {t['ratio']:,.0f} per AI line)")
+                 f"{t['measured_days']} days, {t['estimated_total']:,} estimated; "
+                 f"{t['ratio']:,.0f} per AI line on measured days)")
         if t["unmeasured_agent_commits"]:
             n = t["unmeasured_agent_commits"]
             rest.append(f"{n:,} AI commits carry none")

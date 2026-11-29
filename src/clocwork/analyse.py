@@ -1014,8 +1014,9 @@ def kept_archive(archive_path):
 def review_rows(previous, tokens, archive_days, kept=None):
     """What the first run after a change of method says about the figures, as
     (label, text) rows: the archive it read, how much of it records the model
-    effort and the cache lifetime, and the three figures that priced it,
-    before and after.
+    effort and the cache lifetime, how many commits the archive's ties gave
+    tokens to and how many (left out when there are none), and the three
+    figures that priced it, before and after.
 
     `previous` is the old output's tokens block as it was read from disk,
     `tokens` the new one and `archive_days` what the new one was computed
@@ -1048,10 +1049,16 @@ def review_rows(previous, tokens, archive_days, kept=None):
     else:
         writes = "no cache writes"
 
+    tied, tied_tokens = tokens["tied_commits"], tokens["tied_tokens"]
+    commits = []
+    if tied or tied_tokens:
+        sessions = "its session" if tied == 1 else "their sessions"
+        commits = [("commits", f"{tied:,} tied to {sessions}, {tied_tokens:,} tokens")]
+
     def dollars(key):
         return f"${figure(previous, key):,.2f} -> ${tokens[key]:,.2f}"
 
-    return [("archive", archive), ("effort", effort), ("writes", writes),
+    return [("archive", archive), ("effort", effort), ("writes", writes)] + commits + [
             ("measured", dollars("cost_usd")), ("lifetime", dollars("lifetime_cost_usd")),
             ("unpriced", f"{int(figure(previous, 'unpriced_tokens')):,} -> {tokens['unpriced_tokens']:,} tokens")]
 

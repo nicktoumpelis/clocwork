@@ -411,6 +411,19 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(self.tokens_block()["method"], 3)
         self.assertNotIn("Token review", self.run_plain()[1])
 
+    def test_a_run_over_a_method_2_output_prints_the_review_from_method_2(self):
+        self.archive_two_days()
+        self.assertEqual(self.run_plain()[0], 0)
+        self.make_output_older(method=2)
+        code, out = self.run_plain()
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertIn("Token review (method 2 -> 3):", lines)
+        self.assertNotIn("Token review (method 1 -> 3):", lines)
+        # No commit of this history is tied to a session, so the review has no commits row.
+        self.assertFalse(any(l.startswith("  commits:") for l in lines), lines)
+        self.assertNotIn("Token review", self.run_plain()[1])
+
     def test_a_run_over_a_version_2_archive_converts_it_and_names_the_kept_copy(self):
         self.assertEqual(self.run_plain()[0], 0)
         self.make_output_older()                           # an output from before the method was written

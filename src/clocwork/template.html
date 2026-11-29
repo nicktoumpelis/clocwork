@@ -2097,8 +2097,17 @@ function resetMainZoom() {
     function sinceText(s) {
         return 'from ' + FMT.date(s.coverage_start) + (s.top_model ? ', mostly ' + s.top_model : '') + '. ';
     }
+    // Method 3 estimates each commit at its own agent's rate; earlier output
+    // estimated every commit of a source at the one rate it shows.
+    var perAgent = T.method >= 3;
     function detailText(s) {
         var text = RETENTION_DAYS[s.key] ? s.label + ' keeps its logs for about ' + fmt(RETENTION_DAYS[s.key]) + ' days. ' : '';
+        if (s.ratio && perAgent) {
+            return text + 'Its earlier days are estimated commit by commit, at the tokens per line changed that the commits ' +
+                'crediting the same agent were given on its measured days, or, for an agent given none there, its model ' +
+                'family\u2019s rate, else the rate across them all: ' + fmt(Math.round(s.ratio)) + ' tokens per line changed. ' +
+                'Each is calibrated only on the measured window, so months on other models or context sizes can be over- or understated. ';
+        }
         if (s.ratio) {
             return text + 'Its earlier days are estimated at ' + fmt(Math.round(s.ratio)) + ' tokens per line changed in commits credited to ' +
                 s.label + ', calibrated only on its measured window, so months on other models or context sizes can be over- or understated. ';
@@ -2133,11 +2142,12 @@ function resetMainZoom() {
         'guess: the true total is plausibly around half of it. The electricity and CO\u2082e figures ' +
         'are order-of-magnitude only: they follow that same ceiling, and published energy-per-token ' +
         'figures vary widely between sources and none cover agentic coding at these context sizes. ' +
-        'The API cost prices each measured counter at its model\u2019s list price, cache reads and writes ' +
-        'at their own rates, and scales with the same ceiling: it is what this usage would cost through ' +
-        'the API, not what a subscription charges. ' +
-        // Method 3 prices each commit and each estimated day by model; earlier output did not.
-        (T.method >= 3 ? 'Cache writes are priced by how long they live, and days nobody measured are priced per model. ' : '') +
+        'The API cost prices each measured counter at its model\u2019s list price, ' +
+        // Method 3 prices each estimated commit by model; earlier output scaled the measured cost.
+        (perAgent ? 'cache reads at their own rate and cache writes by how long they live, and each estimated commit ' +
+            'model by model at the prices of its own day: '
+            : 'cache reads and writes at their own rates, and scales with the same ceiling: ') +
+        'it is what this usage would cost through the API, not what a subscription charges. ' +
         'Models whose list price rises with prompt length are ' +
         'priced at their base rate, because the archive keeps daily sums rather than request sizes.';
 
@@ -2381,10 +2391,11 @@ function resetMainZoom() {
         tokens:     function(c) { return c[8]; }
     };
 
-    // Tokens are archived per day and split across the commits of the agent
-    // whose logs measured them, by lines changed (analyse.py). A share of an
-    // estimated day is shown as approximate, the way the token chart
-    // separates the two kinds; a commit with nothing attributed shows nothing.
+    // A commit's tokens are those tied to its session and its share of the
+    // rest of its agent's day, or an estimate for a day nobody measured
+    // (analyse.py, attribution.py). An estimate is shown as approximate, the
+    // way the token chart separates the two kinds; a commit with nothing
+    // attributed shows nothing.
     // The commit's own kind (c[9]) decides: a date can mix a measured share
     // for one agent with an estimated one for another. Data written before
     // commits carried a kind falls back to the day's. Independent of SEL.

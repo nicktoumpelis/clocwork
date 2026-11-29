@@ -25,22 +25,69 @@ All notable changes to clocwork are recorded here. The format follows
 - Claude Code's tokens are tied to the commits they led to. A commit made in
   a session is found by its author time, which survives an amend or a
   rebase, and the tokens of the turns that led to it are archived under
-  `commits`, in the record of each turn's own UTC day. The analysis, the
-  page and the commit table do not read them yet, so no figure on the page
-  changes, and only the rule that decides whether a scan replaces an
-  archived record compares them; they are archived now because transcripts
-  expire.
+  `commits`, in the record of each turn's own UTC day. Each commit they are
+  tied to gets them (see Changed), and the rule that decides whether a scan
+  replaces an archived record compares them. Only a day whose transcripts
+  are still on disk when this release first scans it can hold ties, which is
+  why they are archived: transcripts expire.
+
+- The page shows a table, "Tokens by model and effort", under the token
+  chart: a row per model and effort, and per agent when there are several,
+  with its tokens measured and estimated, how many of them are estimated, the
+  tokens in a response where the log counted responses, and the cost at list
+  prices. Tokens whose effort was not recorded are divided across efforts in
+  the proportions the same model's recorded tokens show, else its family's,
+  else its agent's, counter by counter, and counted as estimated; an agent
+  that records no effort keeps one row per model. The effort has no price,
+  so this moves no cost. In the commit table, the Tokens cell's tooltip says
+  how many of a commit's tokens are tied to its own session, how many are
+  its share of the day, and what they cost.
+
+- The tokens block of `full_commit_data.json` carries `by_model`, the
+  table's rows, `tied_tokens` and `tied_commits`, and
+  `unpriced_estimated_tokens`, the estimated tokens of models the price
+  table does not know. Each commit carries `tokens_tied` and `cost_usd`.
 
 - A `run` that replaces an output written under older token rules prints a
   token review once, after its summary: the archive it read, how much of it
-  records the effort and the cache lifetime, and the measured and lifetime
-  cost estimates and the unpriced tokens before and after. `-q` prints
-  nothing, so a quiet first run consumes it. The tokens block of
+  records the effort and the cache lifetime, how many commits are tied to
+  their sessions and with how many tokens (when any are), and the measured
+  and lifetime cost estimates and the unpriced tokens before and after. `-q`
+  prints nothing, so a quiet first run consumes it. The tokens block of
   `full_commit_data.json` now carries a `method`, the version of the rules
   its figures were computed under, which is how a run knows the output it
-  replaces is an older one.
+  replaces is an older one; it is 3 in this release. An output that carries
+  no `method`, as every earlier release's does, is reviewed as method 1.
 
 ### Changed
+
+- A commit's tokens are the tokens tied to its own session plus its share of
+  the rest of its agent's day, where they were its agent's day split across
+  its commits by lines changed. The rest goes model by model: each model's
+  tokens go, by lines changed, to that day's commits whose trailer credits
+  that model, or to all the agent's commits that day when none does. A tied
+  commit gets its tied tokens whatever its trailer says, a commit with no
+  trailer and a merge included, and that does not change whether it counts
+  as AI-assisted.
+
+- A day nobody measured is estimated commit by commit, each commit at the
+  tokens per line changed, by model, effort and counter, that the commits
+  crediting the same name in their trailer were given on the measured days,
+  where every commit of an agent was estimated at the agent's one rate. A
+  name never given any borrows the rate of its model family's measured
+  commits, under its own model, and failing that takes the rate across all
+  the agent's commits; one factor per agent keeps that rate at its measured
+  tokens over the lines its commits changed on the measured days. Each
+  estimated commit is priced model by model at the list prices in force on
+  its own day, and the lifetime cost is the measured cost plus what the
+  estimated commits cost, where it was the measured cost scaled up by the
+  estimated tokens. The measured cost does not change. For an existing
+  workspace the estimate and the lifetime cost can move either way: an older
+  model is now estimated at its own family's rate rather than at the mix of
+  the measured window, and priced at its own list prices, which are higher
+  for Opus 4 and 4.1 than for later Opus models and lower for Sonnet and
+  Haiku than for Opus. The run summary's token line gives the rate as
+  `per AI line on measured days`, since no single rate made the estimate.
 
 - Cache writes are priced by how long the cache keeps them: on a Claude
   model, 1.25 times the input price for five minutes and 2 times for one

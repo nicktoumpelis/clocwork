@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import re
@@ -1771,6 +1772,33 @@ class TestReview(unittest.TestCase):
         self.assertEqual(list(rows), ["archive", "effort", "writes", "measured", "lifetime", "unpriced"])
         self.assertGreater(tokens["cost_usd"], 0)       # the new figure is a price, not a placeholder
 
+    def test_the_commits_tied_to_their_sessions_follow_the_writes(self):
+        tokens = an.token_summary(self.ARCHIVE, [])
+        for tied_commits, tied_tokens, text in (
+                (1234, 5_678_900, "1,234 tied to their sessions, 5,678,900 tokens"),
+                (1, 2300, "1 tied to its session, 2,300 tokens")):
+            with self.subTest(tied_commits=tied_commits):
+                rows = an.review_rows(self.PREVIOUS, dict(tokens, tied_commits=tied_commits, tied_tokens=tied_tokens),
+                                      self.ARCHIVE)
+                self.assertEqual([label for label, _ in rows],
+                                 ["archive", "effort", "writes", "commits", "measured", "lifetime", "unpriced"])
+                self.assertEqual(dict(rows)["commits"], text)
+
+    def test_no_commit_tied_is_no_commits_row(self):
+        tokens = an.token_summary(self.ARCHIVE, [])
+        self.assertEqual((tokens["tied_commits"], tokens["tied_tokens"]), (0, 0))      # the archive holds no tie
+        self.assertNotIn("commits", dict(an.review_rows(self.PREVIOUS, tokens, self.ARCHIVE)))
+
+    def test_a_tie_the_archive_holds_is_reviewed(self):
+        # The second day's 3,000 tokens: 1,200 of them tied to the one commit, made that day by Claude Opus 5.
+        records = {date: copy.deepcopy(day["claude-code"]) for date, day in self.ARCHIVE.items()}
+        tu.record_commit(records, "2026-08-06", HASH_A, None, "claude-opus-5",
+                         {"input": 200, "output": 400, "cache_read": 600, "cache_write": 0}, effort="high")
+        archive = {date: {"claude-code": record} for date, record in records.items()}
+        results = [commit_result(0, "2026-08-06", "Claude Opus 5", 10, HASH_A)]
+        rows = dict(an.review_rows(self.PREVIOUS, an.token_summary(archive, results), archive))
+        self.assertEqual(rows["commits"], "1 tied to its session, 1,200 tokens")
+
     def test_a_changed_total_is_shown_and_no_kept_copy_is_not_mentioned(self):
         rows = dict(an.review_rows(dict(self.PREVIOUS, measured_total=3900),
                                    an.token_summary(self.ARCHIVE, []), self.ARCHIVE))
@@ -1870,6 +1898,7 @@ class TestReview(unittest.TestCase):
         for name, previous, tokens, due in (
                 ("method absent reads as 1", measured, measured, True),
                 ("method 1", dict(measured, method=1), measured, True),
+                ("method 2", dict(measured, method=2), measured, True),
                 ("tokens only now", dict(none, method=1), measured, True),
                 ("tokens only before", dict(measured, method=1), none, True),
                 ("none on either side", dict(none, method=1), none, False),
@@ -1949,6 +1978,14 @@ class TestReviewOnRun(unittest.TestCase):
         self.assertEqual(rows["measured"], f"$1.50 -> ${data['summary']['tokens']['cost_usd']:,.2f}")
         self.assertEqual(data["summary"]["tokens"]["method"], 3)
         self.assertEqual(self.run_analyse()[1], [])                                  # the output now says method 3
+
+    def test_an_output_written_under_method_2_is_reviewed_as_method_2(self):
+        tu.save(self.archive, a_review_archive())
+        self.run_analyse()
+        self.old_output(method=2)
+        reviews = self.run_analyse()[1]
+        self.assertEqual([title for title, _ in reviews], ["Token review (method 2 -> 3)"])
+        self.assertEqual(self.run_analyse()[1], [])
 
     def test_no_tokens_on_either_side_is_no_review(self):
         self.run_analyse()

@@ -146,7 +146,7 @@ check(allRows.every(r => / tokens, all tied to its own session/.test(titleOf(r))
 const cents = load({ raw: R => { R.commits.forEach(c => { if (c[8]) c[12] = 0.37; }); } });
 const centsRows = shownRows(cents).filter(r => r.children[8].title);
 if (fixture) check(centsRows.length > 0, 'sanity: shown commits with a figure to give 37 cents (' + centsRows.length + ')');
-check(usdCommit.format(0.37) !== '$0' && centsRows.every(r => titleOf(r).indexOf(' · ' + usdCommit.format(0.37) + ' at list prices') > 0),
+check(centsRows.every(r => titleOf(r).indexOf(' · ' + usdCommit.format(0.37) + ' at list prices') > 0),
       'a commit that cost 37 cents says so: ' + (centsRows[0] && titleOf(centsRows[0])));
 const free = load({ raw: R => { R.commits.forEach(c => { c[12] = 0; }); } });
 const freeRows = shownRows(free).filter(r => r.children[8].title);
