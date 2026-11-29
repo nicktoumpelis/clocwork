@@ -15,6 +15,7 @@ import sys
 import time
 from collections import namedtuple
 
+from clocwork import attribution as at
 from clocwork import blame as bl
 from clocwork import classify as cf
 from clocwork import cloc as cl
@@ -510,6 +511,25 @@ def five_minute_shares(archive_days):
     return share
 
 
+def counts_cost(model, counts, date, share):
+    """What one model's `counts` cost in US dollars at the row in force on
+    `date`, or None when the table does not know the model.
+
+    `counts` holds the four counters and may hold the cache-write lifetimes
+    (WRITES). Each recorded lifetime costs its own price; the writes whose
+    lifetime was not recorded are divided at `share`, the fraction of them
+    taken to live five minutes, and the rest cost the one-hour price.
+    """
+    price = price_for(model, date)
+    if price is None:
+        return None
+    short, hour = counts.get("write_5m", 0), counts.get("write_1h", 0)
+    unsaid = max(0, counts["cache_write"] - short - hour)
+    return (sum(counts[name] * price[name] for name in ("input", "output", "cache_read"))
+            + (short + share * unsaid) * price["cache_write_5m"]
+            + (hour + (1 - share) * unsaid) * price["cache_write"]) / 1_000_000
+
+
 def cost_estimate(archive_days):
     """Measured usage priced per model and counter at API list prices, in US
     dollars, plus the tokens of any model the table does not know, which are
@@ -524,16 +544,11 @@ def cost_estimate(archive_days):
     usd, unpriced = 0.0, 0
     for date, day in archive_days.items():
         for model, _, bucket in tu.buckets(day):
-            price = price_for(model, date)
-            if price is None:
+            cost = counts_cost(model, bucket, date, share(model))
+            if cost is None:
                 unpriced += tu.bucket_total(bucket)
-                continue
-            short, hour = bucket.get("write_5m", 0), bucket.get("write_1h", 0)
-            unsaid = max(0, bucket["cache_write"] - short - hour)
-            fill = share(model)
-            usd += (sum(bucket[name] * price[name] for name in ("input", "output", "cache_read"))
-                    + (short + fill * unsaid) * price["cache_write_5m"]
-                    + (hour + (1 - fill) * unsaid) * price["cache_write"]) / 1_000_000
+            else:
+                usd += cost
     return {"measured_usd": usd, "unpriced_tokens": unpriced}
 
 
@@ -545,14 +560,24 @@ def source_keys(archive_days):
     return known + sorted(present - set(known))
 
 
-def source_summary(key, entries, churn):
+def source_entries(archive_days):
+    """Each source's archived records by date, {key: {date: record}}, in
+    source_keys order."""
+    return {key: {date: day[key] for date, day in archive_days.items() if key in day}
+            for key in source_keys(archive_days)}
+
+
+def source_summary(key, entries, churn, estimates):
     """One source's measured and estimated tokens per day.
 
-    `entries` are the source's archived records by date and `churn` the lines
-    its agents changed by date. A date with a record is measured. A date with
-    no record but with such lines is estimated at the source's own
-    tokens-per-line ratio. Anything else is left out, which keeps human work,
-    and work by agents this source did not measure, unpriced.
+    `entries` are the source's archived records by date, `churn` the lines its
+    agents changed by date and `estimates` the tokens its agents' commits were
+    estimated at by date, for the days it measured nothing on (estimated_by_day).
+    A date with a record is measured. A date with no record but with an
+    estimate of at least one token, once rounded, is estimated. Anything else
+    is left out, which keeps human work, and work by agents this source did
+    not measure, unpriced. The ratio is the source's measured tokens over the
+    lines its agents changed on the days it measured.
     """
     module = src.by_key(key)
     measured_total = sum(tu.source_total(e) for e in entries.values())
@@ -560,15 +585,14 @@ def source_summary(key, entries, churn):
     ratio = measured_total / covered if covered else 0.0
 
     per_day, estimated_total = [], 0
-    for date in sorted(set(churn) | set(entries)):
+    for date in sorted(set(estimates) | set(entries)):
         if date in entries:
             per_day.append([date, tu.source_total(entries[date]), "m"])
             continue
-        if not churn[date] or not ratio:
-            continue
-        tokens = round(ratio * churn[date])
-        estimated_total += tokens
-        per_day.append([date, tokens, "e"])
+        tokens = round(estimates[date])
+        if tokens:
+            estimated_total += tokens
+            per_day.append([date, tokens, "e"])
 
     by_model = {}
     for e in entries.values():
@@ -604,15 +628,122 @@ def records_with_tokens(archive_days):
     return kept
 
 
+def history_commits(results):
+    """The history's commits as the attribution reads them: each one's index,
+    full hash, author time in whole seconds (the archive keeps whole seconds),
+    UTC day (token_day), agent, the key of the reader that measures its agent
+    (None for a human or merge commit and for an agent no reader measures) and
+    the lines it changed. A result built by hand may lack its index, hash or
+    timestamp: its place in the list stands in for the index, and the others
+    read as missing, which leaves the commit met by no tie."""
+    commits = []
+    for position, r in enumerate(results):
+        when = tu.epoch(r.get("datetime"))
+        source = src.source_for(r["agent"]) if is_ai(r) else None
+        commits.append({"index": r.get("index", position), "hash": r.get("full_hash") or "",
+                        "at": None if when is None else int(when), "day": token_day(r), "agent": r["agent"],
+                        "source": source.KEY if source else None, "churn": churn_of(r)})
+    return commits
+
+
+def attribute_tokens(archive_days, results):
+    """Every share of the archive's tokens (attribution.attribute) over the
+    records that hold tokens, {source key: [Share]}, in source_keys order. A
+    key no reader of this version knows is attributed too: its ties land, and
+    nothing else does, since no commit's agent is measured by it."""
+    commits = history_commits(results)
+    return {key: at.attribute(key, entries, commits)
+            for key, entries in source_entries(records_with_tokens(archive_days)).items()}
+
+
+def share_cost(share, fill):
+    """What one share's tokens cost, every cell priced (counts_cost) at the
+    rows in force on the day they were spent on, with `fill` the source's
+    five-minute shares (five_minute_shares): (dollars, tokens of models the
+    table does not know), neither rounded."""
+    usd, unpriced = 0.0, 0.0
+    for cell in sorted(share.mix):
+        counts = share.mix[cell]
+        cost = counts_cost(cell[0], counts, share.day, fill(cell[0]))
+        if cost is None:
+            unpriced += sum(counts[k] for k in tu.COUNTERS)
+        else:
+            usd += cost
+    return usd, unpriced
+
+
+def priced_shares(shares_by_key, archive_days):
+    """Each share with its cost (share_cost) as (share, dollars, unpriced
+    tokens): source by source in source_keys order, and each source's shares
+    in the order given, so that a sum over them is the same every run."""
+    for key, entries in source_entries(records_with_tokens(archive_days)).items():
+        fill = five_minute_shares(entries)
+        for share in shares_by_key.get(key, ()):
+            yield (share, *share_cost(share, fill))
+
+
+def commit_figures(shares_by_key, archive_days):
+    """Each commit's tokens, by commit index, from the shares attribute_tokens
+    gave `archive_days`: the tokens of every share it holds, from every
+    source; their kind, "e" only when every share is an estimate; the tokens
+    the archive tied to it; and what they cost in dollars, to four places
+    (priced_shares), where tokens of a model the table does not know add
+    nothing. A commit that holds no share is absent."""
+    held = {}
+    for share, usd, _unpriced in priced_shares(shares_by_key, archive_days):
+        sums = held.setdefault(share.index, {"tokens": 0.0, "kinds": set(), "tied": 0.0, "usd": 0.0})
+        tokens = at.total(share.mix)
+        sums["tokens"] += tokens
+        sums["kinds"].add(share.kind)
+        sums["tied"] += tokens if share.kind == "t" else 0.0
+        sums["usd"] += usd
+    return {index: {"tokens": round(s["tokens"]), "token_kind": "e" if s["kinds"] == {"e"} else "m",
+                    "tokens_tied": round(s["tied"]), "cost_usd": round(s["usd"], 4)}
+            for index, s in sorted(held.items())}
+
+
+# What a commit that holds no share carries: commit_figures leaves it out.
+NO_FIGURES = {"tokens": 0, "token_kind": "", "tokens_tied": 0, "cost_usd": 0.0}
+
+
+def estimated_by_day(shares):
+    """One source's estimated tokens by the day of the commits they were
+    estimated for, {day: tokens}: the totals of its "e" shares, not rounded."""
+    days = {}
+    for share in shares:
+        if share.kind == "e":
+            days[share.day] = days.get(share.day, 0.0) + at.total(share.mix)
+    return days
+
+
+def share_totals(shares_by_key, archive_days):
+    """What the summary says of the shares: what the estimated ones cost and
+    how many of their tokens are of models the table does not know, and how
+    many tokens the archive tied to commits and how many commits hold a tie."""
+    estimated_usd, unpriced, tied, tied_commits = 0.0, 0.0, 0.0, set()
+    for share, usd, unpriced_tokens in priced_shares(shares_by_key, archive_days):
+        if share.kind == "e":
+            estimated_usd += usd
+            unpriced += unpriced_tokens
+        elif share.kind == "t":
+            tied += at.total(share.mix)
+            tied_commits.add(share.index)
+    return {"estimated_usd": estimated_usd, "unpriced_estimated_tokens": round(unpriced),
+            "tied_tokens": round(tied), "tied_commits": len(tied_commits)}
+
+
 # Which rules produced a tokens block's figures. It is raised when a change
 # makes the same archive add up to different numbers, so that the first run
 # after it can say what moved: method 2 prices cache writes by their lifetime
-# and corrects and adds price rows. An output written before the field existed
-# was made under method 1.
-METHOD = 2
+# and corrects and adds price rows; method 3 gives each commit the tokens the
+# archive ties to it and its models' part of the rest of its day, estimates
+# the days nobody measured per agent, model and effort, and prices each
+# estimate as its own model. An output written before the field existed was
+# made under method 1.
+METHOD = 3
 
 
-def token_summary(archive_days, results):
+def token_summary(archive_days, results, shares_by_key=None):
     """Measured and estimated token usage per day, per source and in total.
 
     Each source is summarised on its own and the totals are sums over them. A
@@ -621,12 +752,20 @@ def token_summary(archive_days, results):
     estimate. Classifying per date rather than against a cut-off means a gap
     inside the archived range - a machine change, a run skipped for six weeks -
     needs no special case.
+
+    `shares_by_key` is what attribute_tokens gives the same archive and
+    results, made here when not given. The estimates are its "e" shares, and
+    the lifetime cost is the measured cost plus what they cost, each priced as
+    its own model on its own day; the measured cost is the archive's.
     """
     archive_days = records_with_tokens(archive_days)
-    keys = source_keys(archive_days)
-    entries = {key: {date: day[key] for date, day in archive_days.items() if key in day} for key in keys}
+    if shares_by_key is None:
+        shares_by_key = attribute_tokens(archive_days, results)
+    entries = source_entries(archive_days)
+    keys = list(entries)
     churns = {key: source_churn_by_date(results, src.by_key(key)) for key in keys}
-    sources = [source_summary(key, entries[key], churns[key]) for key in keys]
+    sources = [source_summary(key, entries[key], churns[key], estimated_by_day(shares_by_key.get(key, ())))
+               for key in keys]
 
     combined = {}
     for s in sources:
@@ -639,8 +778,9 @@ def token_summary(archive_days, results):
     estimated_total = sum(s["estimated_total"] for s in sources)
     lifetime_total = measured_total + estimated_total
     # A source with a rate prices every commit of its agents that changed a
-    # line; the blended ratio covers only those sources, so it is the rate the
-    # estimates were made at, not diluted by tokens that land on no commit.
+    # line; the blended ratio covers only those sources, so it is the tokens
+    # their agents' lines were measured at, not diluted by tokens that land on
+    # no commit.
     # Output per line is the output part of that same rate: the rated
     # sources' output over the lines their own agents changed on their own
     # measured days. Human lines on those days, and the tokens of a source
@@ -652,7 +792,7 @@ def token_summary(archive_days, results):
                        for m in tu.model_counts(d).values())
 
     counters = {name: 0 for name in WH_PER_1K}
-    energy_kwh = co2_kg = cost_usd = lifetime_cost = 0.0
+    energy_kwh = co2_kg = cost_usd = 0.0
     unpriced = 0
     for s in sources:
         e = entries[s["key"]]
@@ -663,14 +803,11 @@ def token_summary(archive_days, results):
         kwh, kg = energy_estimate(own, s["measured_total"], ceiling)
         energy_kwh += kwh
         co2_kg += kg
-        # Like energy, the lifetime cost assumes the measured mix of models and
-        # counters held across the estimated era, so it follows the same ceiling.
         cost = cost_estimate(e)
         cost_usd += cost["measured_usd"]
         unpriced += cost["unpriced_tokens"]
-        if s["measured_total"]:
-            lifetime_cost += cost["measured_usd"] * ceiling / s["measured_total"]
     unmeasured, unmeasured_names = unmeasured_agents(results, {s["key"] for s in rated})
+    shared = share_totals(shares_by_key, archive_days)
 
     return {
         "method": METHOD,
@@ -682,8 +819,11 @@ def token_summary(archive_days, results):
         "energy_kwh": energy_kwh,
         "co2_kg": co2_kg,
         "cost_usd": cost_usd,
-        "lifetime_cost_usd": lifetime_cost,
+        "lifetime_cost_usd": cost_usd + shared["estimated_usd"],
         "unpriced_tokens": unpriced,
+        "unpriced_estimated_tokens": shared["unpriced_estimated_tokens"],
+        "tied_tokens": shared["tied_tokens"],
+        "tied_commits": shared["tied_commits"],
         "cache_read_share": counters["cache_read"] / measured_total if measured_total else 0.0,
         "output_per_line": round(rated_output / covered_ai) if covered_ai else 0,
         "coverage_start": min(archive_days) if archive_days else None,
@@ -798,51 +938,6 @@ def review_rows(previous, tokens, archive_days, kept=None):
     return [("archive", archive), ("effort", effort), ("writes", writes),
             ("measured", dollars("cost_usd")), ("lifetime", dollars("lifetime_cost_usd")),
             ("unpriced", f"{int(figure(previous, 'unpriced_tokens')):,} -> {tokens['unpriced_tokens']:,} tokens")]
-
-
-def commit_shares(sources, results):
-    """(commit index, tokens, kind) for every share of a source's daily tokens.
-
-    The archive knows tokens per day, not per commit, so a source's total for
-    a day, measured or estimated alike, is split across the commits its agents
-    made that UTC day (token_day) in proportion to the lines each one changed:
-    the same churn the source's ratio is built on. Human and merge commits, and commits by
-    agents the source did not measure, get nothing from it, and a day whose
-    tokens have no such commits to land on stays unattributed rather than
-    being forced onto someone. The kind is the source's own for that day.
-    """
-    for s in sources:
-        module = src.by_key(s["key"])
-        if module is None:
-            continue
-        day_tokens = {date: (tokens, kind) for date, tokens, kind in s["per_day"]}
-        by_day = {}
-        for r in results:
-            d = token_day(r)
-            if d in day_tokens and is_ai(r) and src.source_for(r["agent"]) is module:
-                churn = churn_of(r)
-                if churn:
-                    by_day.setdefault(d, []).append((r["index"], churn))
-        for date, commits in by_day.items():
-            total = sum(churn for _index, churn in commits)
-            tokens, kind = day_tokens[date]
-            for index, churn in commits:
-                yield index, round(tokens * churn / total), kind
-
-
-def tokens_by_commit(sources, results):
-    """Each source's daily tokens attributed to its agents' commits, keyed by commit index."""
-    attributed = {}
-    for index, tokens, _kind in commit_shares(sources, results):
-        attributed[index] = attributed.get(index, 0) + tokens
-    return attributed
-
-
-def token_kinds(sources, results):
-    """Whether each attributed commit's share was measured ('m') or estimated
-    ('e'). No agent name matches two sources, so a commit has one kind even
-    on a day whose combined total mixes both."""
-    return {index: kind for index, _tokens, kind in commit_shares(sources, results)}
 
 
 def unmeasured_agents(results, measured_keys):
@@ -1034,12 +1129,11 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
     # figures are compared with.
     previous = previous_tokens(output_path)
     archive_days = tu.load(archive_path)
-    tokens = token_summary(archive_days, results)
-    attributed = tokens_by_commit(tokens["sources"], results)
-    kinds = token_kinds(tokens["sources"], results)
+    shares = attribute_tokens(archive_days, results)
+    tokens = token_summary(archive_days, results, shares)
+    figures = commit_figures(shares, archive_days)
     for r in results:
-        r["tokens"] = attributed.get(r["index"], 0)
-        r["token_kind"] = kinds.get(r["index"], "")
+        r.update(figures.get(r["index"], NO_FIGURES))
 
     output = {
         "languages": languages,

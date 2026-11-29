@@ -54,8 +54,9 @@ def matrix(rng, scale):
 
 # What analyse.token_summary returns when the token archive is empty.
 NO_TOKENS = {
-    "method": 2, "measured_total": 0, "measured_days": 0, "estimated_total": 0, "lifetime_total": 0, "ratio": 0.0,
+    "method": 3, "measured_total": 0, "measured_days": 0, "estimated_total": 0, "lifetime_total": 0, "ratio": 0.0,
     "energy_kwh": 0.0, "co2_kg": 0.0, "cost_usd": 0.0, "lifetime_cost_usd": 0.0, "unpriced_tokens": 0,
+    "unpriced_estimated_tokens": 0, "tied_tokens": 0, "tied_commits": 0,
     "cache_read_share": 0.0, "output_per_line": 0, "coverage_start": None, "per_day": [], "sources": [],
     "unmeasured_agent_commits": 0, "unmeasured_agents": [],
 }
@@ -120,7 +121,7 @@ def build(tokens=True, sources=False, crowded=False):
             "message": f"Merge pull request #{i} from example/branch-{i}" if is_merge else f"Change {i}: adjust {WORDS[i % len(WORDS)]}",
             "body": f"Body of change {i}\n\nCo-Authored-By: {agent} <a@b>" if agent and not is_merge and i % 3 == 0 else "",
             "agent": agent, "is_merge": is_merge, "status": "merge" if is_merge else "ok",
-            "lines": lines, "test_lines": tests, "tokens": 0, "token_kind": "",
+            "lines": lines, "test_lines": tests, "tokens": 0, "token_kind": "", "tokens_tied": 0, "cost_usd": 0.0,
         })
     # Each merge is pull request #i and brought in the ten commits before it,
     # so some commits sit in no pull request and most pull requests hold both
@@ -175,6 +176,13 @@ def build(tokens=True, sources=False, crowded=False):
             if c["agent"] and c["agent"].startswith(prefix) and c["date"] in by_day:
                 tokens_of_day, kind = by_day[c["date"]]
                 c["tokens"], c["token_kind"] = tokens_of_day // parts, kind
+    # About $2.50 a million tokens; every seventh measured commit has a quarter
+    # of its tokens tied to it by the archive.
+    for c in commits:
+        if c["tokens"]:
+            c["cost_usd"] = round(c["tokens"] * 2.5e-6, 4)
+            if c["token_kind"] == "m" and c["index"] % 7 == 0:
+                c["tokens_tied"] = c["tokens"] // 4
     measured_dates = sorted({r[0] for e in entries for r in e["per_day"] if r[2] == "m"})
     zero = {lang: {k: 0 for k in TYPES} for lang in LANGS}
     # HEAD holds 7 more Swift code lines than the history sums to, so the page's
@@ -191,7 +199,8 @@ def build(tokens=True, sources=False, crowded=False):
                                for c in unmeasured})
     if not tokens:
         for c in commits:
-            c["tokens"], c["token_kind"] = 0, ""
+            c["tokens"], c["token_kind"], c["tokens_tied"], c["cost_usd"] = 0, "", 0, 0.0
+    tied = [c["tokens_tied"] for c in commits if c["tokens_tied"]]
     measured = sum(e["measured_total"] for e in entries)
     estimated = sum(e["estimated_total"] for e in entries)
     return {
@@ -209,10 +218,12 @@ def build(tokens=True, sources=False, crowded=False):
             "reconciliation": reconciliation, "mapping_check": zero,
             "unmeasured_commits": 0, "pending_commits": 0,
             "tokens": {
-                "method": 2, "measured_total": measured, "measured_days": len(measured_dates),
+                "method": 3, "measured_total": measured, "measured_days": len(measured_dates),
                 "estimated_total": estimated, "lifetime_total": measured + estimated, "ratio": ratio,
                 "energy_kwh": 1234.5, "co2_kg": 493.8, "cost_usd": 4321.0, "lifetime_cost_usd": 9876.0,
-                "unpriced_tokens": 0, "cache_read_share": 0.913, "output_per_line": 42,
+                "unpriced_tokens": 0, "unpriced_estimated_tokens": 0,
+                "tied_tokens": sum(tied), "tied_commits": len(tied),
+                "cache_read_share": 0.913, "output_per_line": 42,
                 "coverage_start": measured_dates[0], "per_day": per_day, "sources": entries,
                 "unmeasured_agent_commits": len(unmeasured), "unmeasured_agents": unmeasured_names,
             } if tokens else dict(NO_TOKENS, unmeasured_agent_commits=len(unmeasured),

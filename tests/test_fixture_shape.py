@@ -20,9 +20,13 @@ ENTRY = {"turns": 1, "models": {"claude-opus-5": {"unrecorded": {
 class TestFixtureShape(unittest.TestCase):
     def test_the_tokens_block_has_the_analysers_keys(self):
         want = set(an.token_summary({}, []))
-        for tokens in (True, False):
-            with self.subTest(tokens=tokens):
-                self.assertEqual(set(fixture.build(tokens=tokens)["summary"]["tokens"]), want)
+        self.assertEqual(set(an.token_summary({"2026-01-01": {"claude-code": ENTRY}}, [])), want)
+        for tokens, sources in ((True, False), (False, False), (True, True)):
+            with self.subTest(tokens=tokens, sources=sources):
+                self.assertEqual(set(fixture.build(tokens=tokens, sources=sources)["summary"]["tokens"]), want)
+
+    def test_the_empty_tokens_block_is_what_the_analyser_writes_for_no_archive(self):
+        self.assertEqual(fixture.NO_TOKENS, an.token_summary({}, []))
 
     def test_a_source_entry_has_the_analysers_keys(self):
         want = set(an.token_summary({"2026-01-01": {"claude-code": ENTRY}}, [])["sources"][0])
