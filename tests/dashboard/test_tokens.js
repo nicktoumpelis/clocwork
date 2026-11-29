@@ -98,6 +98,54 @@ if (charted(T).length > 1) {
         'the tooltip shows the date nearest the pointer, not a position or only a bar under it');
 }
 
+section('what a commit’s tokens are made of');
+// A commit's tokens are the ones its own session is tied to (c[11]) and its
+// share of the rest of its agent's day; c[12] is what they cost. Both are
+// zero in output written before they were kept.
+const byHash = {};
+RAW.commits.forEach(c => { byHash[c[1]] = c; });
+const shownRows = p => p.byId('allCommitsBody').children.filter(r => r.className.indexOf('detail-row') < 0);
+const titleOf = r => r.children[8].title;
+const commitOf = r => byHash[page.cells(r)[1]];
+const usdCommit = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumSignificantDigits: 2 });
+const costPart = c => c[12] > 0 ? ' · ' + usdCommit.format(c[12]) + ' at list prices' : '';
+const shown = shownRows(page);
+const untiedRows = shown.filter(r => commitOf(r)[8] > 0 && !(commitOf(r)[11] > 0));
+check(untiedRows.length > 0, 'sanity: shown commits with tokens and none tied (' + untiedRows.length + ')');
+check(untiedRows.every(r => { const c = commitOf(r);
+        return titleOf(r) === en.format(c[8]) + ' tokens attributed from a' + (c[9] === 'e' ? 'n estimated' : ' measured') +
+                              ' UTC day of its agent’s usage' + costPart(c); }),
+      'an untied commit keeps its wording and gains its cost: ' + titleOf(untiedRows[0]));
+check(untiedRows.some(r => commitOf(r)[9] === 'e') && untiedRows.some(r => commitOf(r)[9] === 'm'), 'sanity: both kinds of day among them');
+check(untiedRows.every(r => !/tied/.test(titleOf(r))), 'no untied commit’s title mentions tied tokens');
+
+const tiedRows = shown.filter(r => commitOf(r)[11] > 0 && commitOf(r)[8] > commitOf(r)[11]);
+// A real workspace written before tied tokens were kept has none, and no subject for what follows.
+if (!process.env.CLOCWORK_DASH_WORKSPACE) check(RAW.commits.some(c => c[11] > 0) && RAW.commits.some(c => c[12] > 0), 'sanity: the fixture\u2019s commits carry tied tokens and a cost');
+if (RAW.commits.some(c => c[11] > 0)) {
+  check(tiedRows.length > 0, 'sanity: shown commits with some of their tokens tied (' + tiedRows.length + ')');
+  const first = commitOf(tiedRows[0]);
+  check(titleOf(tiedRows[0]) === en.format(first[8]) + ' tokens: ' + en.format(first[11]) + ' tied to its own session and ' +
+        en.format(first[8] - first[11]) + ' its share of a measured UTC day of its agent’s usage' + costPart(first),
+        'a tied commit’s title names its tied tokens, its share of the day and its cost: ' + titleOf(tiedRows[0]));
+  check(tiedRows.every(r => { const c = commitOf(r), t = titleOf(r);
+          return t.indexOf(en.format(c[11]) + ' tied to its own session') > 0 && t.indexOf(en.format(c[8] - c[11]) + ' its share of a') > 0; }),
+        'every tied commit’s title names both parts');
+  // Tokens that are all tied have no share of a day to name.
+  const allTied = load({ raw: R => { R.commits.forEach(c => { if (c[11] > 0) c[11] = c[8]; }); } });
+  const allRows = shownRows(allTied).filter(r => allTied.RAW.commits.find(c => c[1] === allTied.cells(r)[1])[11] > 0);
+  check(allRows.length > 0 && allRows.every(r => / tokens, all tied to its own session/.test(titleOf(r)) && !/ share /.test(titleOf(r))),
+        'a commit whose tokens are all tied says so and names no share: ' + (allRows[0] && titleOf(allRows[0])));
+}
+// A commit often costs cents, which a whole-dollar format would call nothing.
+const cents = load({ raw: R => { R.commits.forEach(c => { if (c[8]) c[12] = 0.37; }); } });
+const centsRows = shownRows(cents).filter(r => r.children[8].title);
+check(centsRows.length > 0 && centsRows.every(r => titleOf(r).indexOf(' · ' + usdCommit.format(0.37) + ' at list prices') > 0) && usdCommit.format(0.37) !== '$0',
+      'a commit that cost 37 cents says so: ' + (centsRows[0] && titleOf(centsRows[0])));
+const free = load({ raw: R => { R.commits.forEach(c => { c[12] = 0; }); } });
+const freeRows = shownRows(free).filter(r => r.children[8].title);
+check(freeRows.length > 0 && freeRows.every(r => !/\$|list price/.test(titleOf(r))), 'a commit with no cost says nothing of cost (' + freeRows.length + ' titles)');
+
 section('independent of the selection');
 const before = [cardValue('Tokens (lifetime est. ceiling)'), cardValue('Measured'), cardValue('Output per Line')];
 const updatesBefore = token.updates;

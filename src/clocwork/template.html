@@ -265,6 +265,11 @@
             margin-left: 0.5rem;
         }
 
+        /* Tokens by model and effort: names on the left, figures on the right. */
+        .token-models th.text, .token-models td.text { text-align: left; }
+        .token-models tr.estimated-row td { color: var(--text-muted); }
+        .token-models tr.total-row td { font-weight: 600; border-top: 2px solid var(--border); }
+
         table {
             width: 100%;
             border-collapse: collapse;
@@ -2130,8 +2135,98 @@ function resetMainZoom() {
         'figures vary widely between sources and none cover agentic coding at these context sizes. ' +
         'The API cost prices each measured counter at its model\u2019s list price, cache reads and writes ' +
         'at their own rates, and scales with the same ceiling: it is what this usage would cost through ' +
-        'the API, not what a subscription charges. Models whose list price rises with prompt length are ' +
+        'the API, not what a subscription charges. ' +
+        // Method 3 prices each commit and each estimated day by model; earlier output did not.
+        (T.method >= 3 ? 'Every cost shown, a commit\u2019s or a model\u2019s, is priced per model at list prices, ' +
+            'cache writes by how long they live, and the days nobody measured per model. ' : '') +
+        'Models whose list price rises with prompt length are ' +
         'priced at their base rate, because the archive keeps daily sums rather than request sizes.';
+
+    // Tokens and cost by model and effort, under the chart. The analysis gives
+    // the rows in order (by agent, then size) and the page only formats them.
+    // Output written before the rows existed has none, and then there is no
+    // table and no heading.
+    function modelTable() {
+        var rows = T.by_model;
+        if (!rows || !rows.length) return;
+
+        var DASH = '\u2014';   // no effort was recorded
+        var names = {}, agents = {};
+        sources.forEach(function(s) { names[s.key] = s.label; });
+        rows.forEach(function(r) { agents[r.source] = true; });
+        // The agent comes first, but only when there is more than one to tell apart.
+        var withAgent = Object.keys(agents).length > 1;
+        var columns = (withAgent ? [{ name: 'Agent', text: true }] : []).concat([
+            { name: 'Model', text: true },
+            { name: 'Effort', text: true, hint: 'The effort the model ran at; a dash where none was recorded' },
+            { name: 'Tokens', hint: 'Measured tokens, and the estimate for the days nobody measured' },
+            { name: 'of which est.', hint: 'Tokens whose effort was filled in from the share recorded, and the tokens of days nobody measured' },
+            { name: 'Per response', hint: 'Tokens in a response, on average, over the responses counted' },
+            { name: 'Cost', hint: 'At list prices' }
+        ]);
+
+        function line(values, className) {
+            var tr = document.createElement('tr');
+            if (className) tr.className = className;
+            values.forEach(function(v, i) {
+                var td = document.createElement('td');
+                if (columns[i].text) td.className = 'text';
+                td.textContent = v;
+                tr.appendChild(td);
+            });
+            return tr;
+        }
+
+        var body = document.createElement('tbody');
+        body.id = 'tokenModelsBody';
+        var guessedTotal = 0;
+        rows.forEach(function(r) {
+            var tokens = r.tokens + r.estimated;
+            var guessed = r.effort_estimated + r.estimated;
+            guessedTotal += guessed;
+            // Everything in the row is an estimate: shown as approximate, as on the chart.
+            var whole = tokens > 0 && guessed === tokens;
+            var values = [r.label, r.effort === 'unrecorded' ? DASH : r.effort,
+                whole ? FMT.compact.approx(tokens) : FMT.compact(tokens),
+                guessed ? FMT.compact(guessed) : '',
+                r.turns ? FMT.compact(r.turn_tokens / r.turns) : '',
+                r.cost_usd ? (whole ? FMT.usd.approx(r.cost_usd) : FMT.usd(r.cost_usd)) : ''];
+            if (withAgent) values.unshift(names[r.source] || r.source);
+            body.appendChild(line(values, whole ? 'estimated-row' : ''));
+        });
+        // The totals are the block's own: the rows are rounded one by one.
+        var totals = ['Total', '', FMT.compact(T.measured_total + T.estimated_total), guessedTotal ? FMT.compact(guessedTotal) : '',
+            '', T.lifetime_cost_usd ? FMT.usd(T.lifetime_cost_usd) : ''];
+        if (withAgent) totals.splice(1, 0, '');
+        body.appendChild(line(totals, 'total-row'));
+
+        var headRow = document.createElement('tr');
+        columns.forEach(function(col) {
+            var th = document.createElement('th');
+            th.setAttribute('scope', 'col');
+            th.textContent = col.name;
+            if (col.text) th.className = 'text';
+            if (col.hint) th.title = col.hint;
+            headRow.appendChild(th);
+        });
+        var head = document.createElement('thead');
+        head.appendChild(headRow);
+        var table = document.createElement('table');
+        table.className = 'token-models';
+        table.id = 'tokenModels';
+        table.appendChild(head);
+        table.appendChild(body);
+
+        // The commit table's card, which scrolls sideways on a narrow screen.
+        var heading = document.createElement('h2');
+        heading.textContent = 'Tokens by model and effort';
+        var card = document.createElement('div');
+        card.className = 'jump-table';
+        card.appendChild(heading);
+        card.appendChild(table);
+        document.getElementById('tokenSection').appendChild(card);
+    }
+    modelTable();
 })();
 
 // --- Agent Detail Cards ---
@@ -2295,6 +2390,18 @@ function resetMainZoom() {
         if (!c[8]) return '';
         return tokenKind(c) === 'e' ? FMT.compact.approx(c[8]) : FMT.compact(c[8]);
     }
+    // What the cell's tokens are made of: those the archive ties to the
+    // commit's own session (c[11]), then its share of the rest of its agent's
+    // day, and what they cost (c[12]). A commit with nothing tied, or from
+    // output written before either was kept, names only the day's share.
+    function tokenTitle(c) {
+        var day = 'a' + (tokenKind(c) === 'e' ? 'n estimated' : ' measured') + ' UTC day of its agent\u2019s usage';
+        var rest = c[8] - (c[11] || 0);
+        var text = !(c[11] > 0) ? fmt(c[8]) + ' tokens attributed from ' + day
+            : rest > 0 ? fmt(c[8]) + ' tokens: ' + fmt(c[11]) + ' tied to its own session and ' + fmt(rest) + ' its share of ' + day
+            : fmt(c[8]) + ' tokens, all tied to its own session';
+        return text + (c[12] > 0 ? ' \u00b7 ' + FMT.usd(c[12]) + ' at list prices' : '');
+    }
 
     // One chip per agent present in the data, ordered by first appearance,
     // so new models show up without editing this list. Human comes first
@@ -2429,7 +2536,7 @@ function resetMainZoom() {
         if (HAVE_TOKENS) {
             var tdTokens = document.createElement('td');
             tdTokens.textContent = tokenText(c);
-            if (c[8]) tdTokens.title = fmt(c[8]) + ' tokens attributed from a' + (tokenKind(c) === 'e' ? 'n estimated' : ' measured') + ' UTC day of its agent\u2019s usage';
+            if (c[8]) tdTokens.title = tokenTitle(c);
             row.appendChild(tdTokens);
         }
 

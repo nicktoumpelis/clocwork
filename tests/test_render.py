@@ -26,12 +26,28 @@ class TestBuildEmbedded(unittest.TestCase):
         e = gh.build_embedded(DATA, generated="2026-09-07", locale="en-SE")
         self.assertEqual(e["languages"], ["Swift", "Markdown"])
         self.assertEqual(e["commits"][0], [0, "abc1234", "2025-01-01", "Initial", "", 0,
-                                           [[0, [3, 0, 2, 0, 1, 0]], [1, [2, 0, 0, 0, 1, 0]]], [], 1234, "e", 0])
-        # Data written before tokens were attributed per commit has neither key: zero and no kind.
-        self.assertEqual(e["commits"][1], [1, "def5678", "2025-01-04", "Merge pull request #1", "Misc", 1, [], [], 0, "", 1])
+                                           [[0, [3, 0, 2, 0, 1, 0]], [1, [2, 0, 0, 0, 1, 0]]], [], 1234, "e", 0, 0, 0])
+        # Data written before tokens were attributed per commit has none of those keys: zeros and no kind.
+        self.assertEqual(e["commits"][1], [1, "def5678", "2025-01-04", "Merge pull request #1", "Misc", 1, [], [], 0, "", 1, 0, 0])
         self.assertEqual(e["summary"], {"total_commits": 2})
         self.assertNotIn("daily", e)
         self.assertNotIn("agentStats", e)
+
+    def test_a_commit_packs_its_tied_tokens_and_cost_after_the_pull_request(self):
+        # They come last, so that every index the page already reads keeps its meaning.
+        tied = dict(DATA["commits"][0], tokens_tied=300, cost_usd=0.37, pr=12)
+        e = gh.build_embedded(dict(DATA, commits=[tied]), generated="2026-09-07", locale=None)
+        packed = e["commits"][0]
+        self.assertEqual(packed[8:], [1234, "e", 12, 300, 0.37])
+        self.assertEqual(len(packed), 13)
+
+    def test_a_commit_written_before_tied_tokens_and_cost_existed_packs_zero_for_both(self):
+        # An output from before they were written is rendered again by `clocwork render`.
+        old = DATA["commits"][0]
+        self.assertNotIn("tokens_tied", old)
+        self.assertNotIn("cost_usd", old)
+        e = gh.build_embedded(dict(DATA, commits=[old]), generated="2026-09-07", locale=None)
+        self.assertEqual(e["commits"][0][-2:], [0, 0])
 
     def test_embeds_generation_date_for_the_page_to_format(self):
         # The page formats this itself, so it must travel as ISO.

@@ -97,6 +97,11 @@ def build_embedded(data, generated, locale, rendered_by=None):
     """Compact form of the analysis for the page: matrices become sparse
     [languageIndex, row] pairs so a typical commit carries one or two entries.
 
+    A commit is the array [index, hash, date, message, agent, isMerge, lines,
+    testLines, tokens, tokenKind, pr, tokensTied, costUsd]. New items go on the
+    end, so that every index the page already reads keeps its meaning; a record
+    written before an item existed packs 0 for it.
+
     `generated` is the ISO date of this run, `locale` the region locale to
     format everything with (None leaves the page to the browser's languages)
     and `rendered_by` the clocwork build writing the page (paths.build())."""
@@ -108,7 +113,8 @@ def build_embedded(data, generated, locale, rendered_by=None):
 
     commits = [[c["index"], c["hash"], c["date"], c["message"], c["agent"] or "",
                 1 if c["is_merge"] else 0, sparse(c["lines"]), sparse(c["test_lines"]),
-                c.get("tokens", 0), c.get("token_kind", ""), c.get("pr") or 0]
+                c.get("tokens", 0), c.get("token_kind", ""), c.get("pr") or 0,
+                c.get("tokens_tied", 0), c.get("cost_usd", 0)]
                for c in data["commits"]]
     embedded = {"languages": data["languages"], "commits": commits, "summary": data["summary"],
                 "generated": generated}

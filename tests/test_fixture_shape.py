@@ -41,6 +41,15 @@ class TestFixtureShape(unittest.TestCase):
                 for row in rows:
                     self.assertEqual(set(row), want)
 
+    def test_the_by_model_rows_add_up_to_the_blocks_totals(self):
+        # The page's Total row shows the block's totals and its checks compare them with these rows.
+        for sources in (False, True):
+            with self.subTest(sources=sources):
+                block = fixture.build(sources=sources)["summary"]["tokens"]
+                rows = block["by_model"]
+                self.assertEqual(sum(r["tokens"] for r in rows), block["measured_total"])
+                self.assertEqual(sum(r["estimated"] for r in rows), block["estimated_total"])
+
 
 if __name__ == "__main__":
     unittest.main()
