@@ -301,7 +301,7 @@ class TestEndToEnd(unittest.TestCase):
                      # 1,866,762 from Codex CLI and 238,144 from Gemini CLI (tests/test_sources_*.py).
                      "  Archive now 5 days, 2,104,906 tokens (+5 days, +2,104,906 tokens)",
                      # The polyglot history credits Claude, Copilot and Cursor, never Codex or Gemini.
-                     "3 AI commits carry no token figure (Claude Code, Copilot CLI, Cursor): "
+                     "3 AI commits get no share of a day and no estimate (Claude Code, Copilot CLI, Cursor): "
                      "no token logs from their agent cover their work"):
             self.assertIn(line, lines)
         self.assertIn("no logs: Claude Code (" + self.projects + ")", log)
@@ -374,15 +374,15 @@ class TestEndToEnd(unittest.TestCase):
     def test_the_first_run_over_an_older_output_prints_the_review_once(self):
         self.assertEqual(self.run_plain()[0], 0)
         self.archive_two_days()
-        code, out = self.run_plain()                       # the output on disk is method 2: nothing to review
+        code, out = self.run_plain()                       # the output on disk is method 3: nothing to review
         self.assertEqual(code, 0)
         self.assertNotIn("Token review", out)
-        self.assertEqual(self.tokens_block()["method"], 2)
+        self.assertEqual(self.tokens_block()["method"], 3)
         self.make_output_older(cost_usd=1.5)
         code, out = self.run_plain()
         lines = out.splitlines()
         self.assertEqual(code, 0)
-        at = lines.index("Token review (method 1 -> 2):")
+        at = lines.index("Token review (method 1 -> 3):")
         # After the summary, whose lines keep their wording.
         self.assertLess(lines.index("Test code at main: 11 of 20 code lines (55.0%)"), at)
         self.assertTrue(any(l.startswith("Tokens: ") for l in lines[:at]), lines)
@@ -408,7 +408,20 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn("  unpriced: 0 -> 0 tokens", lines[at + 1:])
         self.assertNotIn("\x1b", out)
         self.assertNotIn("\r", out)
-        self.assertEqual(self.tokens_block()["method"], 2)
+        self.assertEqual(self.tokens_block()["method"], 3)
+        self.assertNotIn("Token review", self.run_plain()[1])
+
+    def test_a_run_over_a_method_2_output_prints_the_review_from_method_2(self):
+        self.archive_two_days()
+        self.assertEqual(self.run_plain()[0], 0)
+        self.make_output_older(method=2)
+        code, out = self.run_plain()
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertIn("Token review (method 2 -> 3):", lines)
+        self.assertNotIn("Token review (method 1 -> 3):", lines)
+        # No commit of this history is tied to a session, so the review has no commits row.
+        self.assertFalse(any(l.startswith("  commits:") for l in lines), lines)
         self.assertNotIn("Token review", self.run_plain()[1])
 
     def test_a_run_over_a_version_2_archive_converts_it_and_names_the_kept_copy(self):
@@ -428,7 +441,7 @@ class TestEndToEnd(unittest.TestCase):
                             homes={s.KEY: [] for s in sources.SOURCES} | {"claude-code": [self.projects]})
         lines = out.getvalue().splitlines()
         self.assertEqual(code, 0)
-        at = lines.index("Token review (method 1 -> 2):")
+        at = lines.index("Token review (method 1 -> 3):")
         # 100 tokens archived as version 2, and 1,111 in the transcript's one turn.
         self.assertIn("  archive: 2 days, 1,211 tokens (was 0); the version 2 archive is kept as token_usage.v2.json",
                       lines[at + 1:])
@@ -467,7 +480,7 @@ class TestEndToEnd(unittest.TestCase):
                 code, out = self.run_plain()
                 self.assertEqual(code, 0)
                 self.assertNotIn("Token review", out)
-                self.assertEqual(self.tokens_block()["method"], 2)     # rewritten whole
+                self.assertEqual(self.tokens_block()["method"], 3)     # rewritten whole
 
     def test_quiet_and_verbose_cannot_be_combined(self):
         err = io.StringIO()

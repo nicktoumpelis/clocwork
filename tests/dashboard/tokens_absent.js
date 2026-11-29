@@ -13,6 +13,7 @@ function checkAbsent(page, check, section) {
   check(byId('tokenSection').hidden === true, 'token section is hidden');
   check(byId('tokenStats').children.length === 0, 'no token cards');
   check(charts.length === 5, 'no token chart: five charts, not six (' + charts.length + ')');
+  check(!byId('tokenSection').find(e => e.id === 'tokenModels' || e.tagName === 'table'), 'no table of tokens by model and effort');
 
   section('no token data: commit table');
   check(!headers.some(h => h.getAttribute('data-sort') === 'tokens'), 'no Tokens header');

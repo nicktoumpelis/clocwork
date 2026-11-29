@@ -265,6 +265,11 @@
             margin-left: 0.5rem;
         }
 
+        /* Tokens by model and effort: names on the left, figures on the right. */
+        .token-models th.text, .token-models td.text { text-align: left; }
+        .token-models tr.estimated-row td { color: var(--text-muted); }
+        .token-models tr.total-row td { font-weight: 600; border-top: 2px solid var(--border); }
+
         table {
             width: 100%;
             border-collapse: collapse;
@@ -699,7 +704,7 @@ var THEME = (function() {
                 <th class="sortable" data-sort="churn" title="Sorts by lines added plus lines deleted">+/-</th>
                 <th class="sortable" data-sort="net">Net</th>
                 <th class="sortable" data-sort="cumulative">Cumulative</th>
-                <th class="sortable" data-sort="tokens" title="Tokens attributed to the commit: its agent's measured or estimated total for the UTC day the commit was made on, split across that agent's commits of that day by lines changed">Tokens</th>
+                <th class="sortable" data-sort="tokens">Tokens</th>
             </tr></thead>
             <tbody id="allCommitsBody"></tbody>
         </table>
@@ -1583,7 +1588,7 @@ var HERO = (function() {
             var estimated = T.estimated_total > 0;
             var delta = FMT.compact(T.measured_total) + ' measured over ' + fmt(T.measured_days) + ' day' + (T.measured_days === 1 ? '' : 's');
             if (estimated) delta += ', the rest estimated from lines changed on ' + fmt(estimatedDays) + ' other day' + (estimatedDays === 1 ? '' : 's');
-            if (measuredCommits) delta += ' \u00b7 ' + FMT.compact.approx(T.measured_total / measuredCommits) + ' per AI-assisted commit on measured days';
+            if (measuredCommits) delta += ' \u00b7 ' + FMT.compact.approx(T.measured_total / measuredCommits) + ' per commit given measured tokens';
             var cost = estimated && T.lifetime_cost_usd != null ? T.lifetime_cost_usd : T.cost_usd;
             if (cost) delta += ' \u00b7 ' + (estimated ? FMT.usd.approx(cost) : FMT.usdExact(cost)) + ' at API list prices';
             cards.push({ label: 'Tokens', value: estimated ? coarseTokens(T.lifetime_total) : FMT.compact(T.measured_total),
@@ -1591,7 +1596,10 @@ var HERO = (function() {
                          spark: a.months.map(function(m) { return m.tokens; }),
                          sparkTitle: 'Tokens landing on commits, per month, measured or estimated',
                          title: estimated
-                             ? 'The tokens the agents\u2019 own logs hold, plus an estimate for the days they do not cover, at each agent\u2019s own tokens per line changed on its measured days. ' +
+                             ? 'The tokens the agents\u2019 own logs hold, plus an estimate for the days they do not cover, ' +
+                               (T.method >= 3
+                                   ? 'each commit at a rate of tokens per line changed drawn from its agent\u2019s measured days, for the model its trailer names where those days measured it. '
+                                   : 'at each agent\u2019s own tokens per line changed on its measured days. ') +
                                'The estimate is a ceiling: it prices bulk deletions like written code, so the true total is plausibly nearer half. The Token Usage section below has the detail.'
                              : 'Tokens read from the agents\u2019 own logs on this machine, which cover every day their commits changed lines.' });
         }
@@ -2092,13 +2100,34 @@ function resetMainZoom() {
     function sinceText(s) {
         return 'from ' + FMT.date(s.coverage_start) + (s.top_model ? ', mostly ' + s.top_model : '') + '. ';
     }
+    // Method 3 estimates each commit at the rate of the name its trailer
+    // gives; earlier output estimated every commit of a source at the one
+    // rate it shows.
+    var perAgent = T.method >= 3;
+    // Under method 3 a commit gets the tokens tied to its session whatever
+    // its trailer says. Only Claude Code's records hold ties.
+    var tiedReach = function(s) { return perAgent && s.key === 'claude-code' && T.tied_tokens > 0; };
     function detailText(s) {
         var text = RETENTION_DAYS[s.key] ? s.label + ' keeps its logs for about ' + fmt(RETENTION_DAYS[s.key]) + ' days. ' : '';
+        if (s.ratio && perAgent) {
+            return text + 'Its earlier days are estimated commit by commit, each at the tokens per line changed that the commits ' +
+                'giving the same name in their trailer were given on its measured days, or, for a name given none there, at the ' +
+                'rate of its model family, else at the rate across all its commits; a rate measured over few lines leans on ' +
+                'the wider one. Every rate is scaled so that the rate across ' +
+                'all its commits is its measured tokens over the lines they changed on its measured days: ' + fmt(Math.round(s.ratio)) +
+                ' tokens per line changed. Each is calibrated only on the measured window, so months on other models or context ' +
+                'sizes can be over- or understated. ';
+        }
         if (s.ratio) {
             return text + 'Its earlier days are estimated at ' + fmt(Math.round(s.ratio)) + ' tokens per line changed in commits credited to ' +
                 s.label + ', calibrated only on its measured window, so months on other models or context sizes can be over- or understated. ';
         }
-        return text + 'No commit credited to ' + s.label + ' changed a line on those days, so its tokens land on no commit and ' +
+        if (tiedReach(s)) {
+            return text + 'No commit credited to ' + s.label + ' changed a line on its measured days, so only the tokens tied to a ' +
+                'commit\u2019s own session reach a commit, and no earlier day is estimated for it. ' +
+                (TRAILER_HINT[s.key] ? TRAILER_HINT[s.key] + ' ' : '');
+        }
+        return text + 'No commit credited to ' + s.label + ' changed a line on its measured days, so its tokens land on no commit and ' +
             'no earlier day is estimated for it. ' + (TRAILER_HINT[s.key] ? TRAILER_HINT[s.key] + ' ' : '');
     }
 
@@ -2119,7 +2148,7 @@ function resetMainZoom() {
     var unmeasured = T.unmeasured_agent_commits || 0;
     if (unmeasured) {
         note += fmt(unmeasured) + ' AI-attributed commit' + (unmeasured === 1 ? '' : 's') + ' by ' + andList(T.unmeasured_agents) +
-            (unmeasured === 1 ? ' carries' : ' carry') + ' no token figure: no token logs from their agent cover their work, ' +
+            (unmeasured === 1 ? ' gets' : ' get') + ' no share of a day and no estimate: no token logs from their agent cover their work, ' +
             'and no commit is priced at another agent\u2019s rate. ';
     }
     document.getElementById('tokenNote').textContent = note +
@@ -2128,10 +2157,106 @@ function resetMainZoom() {
         'guess: the true total is plausibly around half of it. The electricity and CO\u2082e figures ' +
         'are order-of-magnitude only: they follow that same ceiling, and published energy-per-token ' +
         'figures vary widely between sources and none cover agentic coding at these context sizes. ' +
-        'The API cost prices each measured counter at its model\u2019s list price, cache reads and writes ' +
-        'at their own rates, and scales with the same ceiling: it is what this usage would cost through ' +
-        'the API, not what a subscription charges. Models whose list price rises with prompt length are ' +
+        'The API cost prices each measured counter at its model\u2019s list price, ' +
+        // Method 3 prices each estimated commit by model; earlier output scaled the measured cost.
+        (perAgent ? 'cache reads at their own rate and cache writes by how long they live, and each estimated commit ' +
+            'model by model at the prices of its own day: '
+            : 'cache reads and writes at their own rates, and scales with the same ceiling: ') +
+        'it is what this usage would cost through the API, not what a subscription charges. ' +
+        'Models whose list price rises with prompt length are ' +
         'priced at their base rate, because the archive keeps daily sums rather than request sizes.';
+
+    // Tokens and cost by model and effort, under the chart. The analysis gives
+    // the rows in order (by agent, then size) and the page only formats them.
+    // Output written before the rows existed has none, and then there is no
+    // table and no heading.
+    function modelTable() {
+        var rows = T.by_model;
+        if (!rows || !rows.length) return;
+
+        var DASH = '\u2014';   // no effort was recorded
+        var names = {}, agents = {};
+        sources.forEach(function(s) { names[s.key] = s.label; });
+        rows.forEach(function(r) { agents[r.source] = true; });
+        // The agent comes first, but only when there is more than one to tell apart.
+        var withAgent = Object.keys(agents).length > 1;
+        var columns = (withAgent ? [{ name: 'Agent', text: true }] : []).concat([
+            { name: 'Model', text: true },
+            { name: 'Effort', text: true, hint: 'The effort the model ran at; a dash where none was recorded' },
+            { name: 'Tokens', hint: 'Measured tokens, and the estimate for the days nobody measured' },
+            { name: 'of which est.', hint: 'Tokens whose effort was filled in from the share recorded, and the tokens of days nobody measured' },
+            { name: 'Per response', hint: 'Tokens in a response, on average, over the responses counted' },
+            { name: 'Cost', hint: 'At list prices' }
+        ]);
+
+        function line(values, className) {
+            var tr = document.createElement('tr');
+            if (className) tr.className = className;
+            values.forEach(function(v, i) {
+                var td = document.createElement('td');
+                if (columns[i].text) td.className = 'text';
+                td.textContent = v;
+                tr.appendChild(td);
+            });
+            return tr;
+        }
+
+        var body = document.createElement('tbody');
+        body.id = 'tokenModelsBody';
+        var guessedTotal = 0;
+        rows.forEach(function(r) {
+            var tokens = r.tokens + r.estimated;
+            var guessed = r.effort_estimated + r.estimated;
+            guessedTotal += guessed;
+            // Everything in the row is an estimate: shown as approximate, as on the chart.
+            var whole = tokens > 0 && guessed === tokens;
+            var values = [r.label, r.effort === 'unrecorded' ? DASH : r.effort,
+                whole ? FMT.compact.approx(tokens) : FMT.compact(tokens),
+                guessed ? FMT.compact(guessed) : '',
+                r.turns ? FMT.compact(r.turn_tokens / r.turns) : '',
+                r.cost_usd ? (whole ? FMT.usd.approx(r.cost_usd) : FMT.usd(r.cost_usd)) : ''];
+            if (withAgent) values.unshift(names[r.source] || r.source);
+            body.appendChild(line(values, whole ? 'estimated-row' : ''));
+        });
+        // The totals are the block's own: the rows are rounded one by one. As on
+        // the hero card, they are approximate once any day was estimated.
+        var guessedDays = T.estimated_total > 0;
+        var allTokens = T.measured_total + T.estimated_total;
+        var totals = ['Total', '', guessedDays ? FMT.compact.approx(allTokens) : FMT.compact(allTokens),
+            guessedTotal ? FMT.compact(guessedTotal) : '', '',
+            T.lifetime_cost_usd ? (guessedDays ? FMT.usd.approx(T.lifetime_cost_usd) : FMT.usd(T.lifetime_cost_usd)) : ''];
+        if (withAgent) totals.splice(1, 0, '');
+        body.appendChild(line(totals, 'total-row'));
+
+        var headRow = document.createElement('tr');
+        columns.forEach(function(col) {
+            var th = document.createElement('th');
+            th.setAttribute('scope', 'col');
+            th.textContent = col.name;
+            if (col.text) th.className = 'text';
+            if (col.hint) th.title = col.hint;
+            headRow.appendChild(th);
+        });
+        var head = document.createElement('thead');
+        head.appendChild(headRow);
+        var table = document.createElement('table');
+        table.className = 'token-models';
+        table.id = 'tokenModels';
+        table.appendChild(head);
+        table.appendChild(body);
+
+        // The commit table's card, which scrolls sideways on a narrow screen.
+        var heading = document.createElement('h2');
+        heading.id = 'tokenModelsHeading';
+        heading.textContent = 'Tokens by model and effort';
+        table.setAttribute('aria-labelledby', heading.id);
+        var card = document.createElement('div');
+        card.className = 'jump-table';
+        card.appendChild(heading);
+        card.appendChild(table);
+        document.getElementById('tokenSection').appendChild(card);
+    }
+    modelTable();
 })();
 
 // --- Agent Detail Cards ---
@@ -2198,6 +2323,18 @@ function resetMainZoom() {
             if (th.getAttribute('data-sort') === 'tokens') headRow.removeChild(th);
         });
         colgroup.removeChild(colgroup.children[colgroup.children.length - 1]);
+    } else {
+        // What the Tokens header says a commit's tokens are follows the method
+        // the output was written under (analyse.METHOD).
+        var tokensTitle = SUMMARY.tokens.method >= 3
+            ? 'Tokens attributed to the commit: those tied to its own session, plus its share of the rest of its agent\'s ' +
+              'day, split by lines changed among the commits that credit each model, or among all of them when none does. ' +
+              'For a day nobody measured, an estimate from the lines changed.'
+            : 'Tokens attributed to the commit: its agent\'s measured or estimated total for the UTC day the commit was ' +
+              'made on, split across that agent\'s commits of that day by lines changed';
+        Array.prototype.slice.call(headRow.children).forEach(function(th) {
+            if (th.getAttribute('data-sort') === 'tokens') th.title = tokensTitle;
+        });
     }
     // Fixed columns: expander, Date, SHA, Commit, Agent, +/-, Net, Cumulative and, with token data, Tokens.
 
@@ -2281,10 +2418,11 @@ function resetMainZoom() {
         tokens:     function(c) { return c[8]; }
     };
 
-    // Tokens are archived per day and split across the commits of the agent
-    // whose logs measured them, by lines changed (analyse.py). A share of an
-    // estimated day is shown as approximate, the way the token chart
-    // separates the two kinds; a commit with nothing attributed shows nothing.
+    // A commit's tokens are those tied to its session and its share of the
+    // rest of its agent's day, or an estimate for a day nobody measured
+    // (analyse.py, attribution.py). An estimate is shown as approximate, the
+    // way the token chart separates the two kinds; a commit with nothing
+    // attributed shows nothing.
     // The commit's own kind (c[9]) decides: a date can mix a measured share
     // for one agent with an estimated one for another. Data written before
     // commits carried a kind falls back to the day's. Independent of SEL.
@@ -2294,6 +2432,21 @@ function resetMainZoom() {
     function tokenText(c) {
         if (!c[8]) return '';
         return tokenKind(c) === 'e' ? FMT.compact.approx(c[8]) : FMT.compact(c[8]);
+    }
+    // What the cell's tokens are made of: those the archive ties to the
+    // commit's own session (c[11]), then its share of the rest of its agent's
+    // day, and what they cost (c[12]). A commit with nothing tied, or from
+    // output written before either was kept, names only the day's share. A
+    // tied commit counts as measured even when its day was not, so the rest
+    // of its tokens is named without saying which kind of day it came from.
+    function tokenTitle(c) {
+        var day = 'a' + (tokenKind(c) === 'e' ? 'n estimated' : ' measured') + ' UTC day of its agent\u2019s usage';
+        var rest = c[8] - (c[11] || 0);
+        var text = !(c[11] > 0) ? fmt(c[8]) + ' tokens attributed from ' + day
+            : rest > 0 ? fmt(c[8]) + ' tokens: ' + fmt(c[11]) + ' tied to its own session and ' + fmt(rest) +
+                ' by lines changed, its share of its agent\u2019s day or an estimate where that day was not measured'
+            : fmt(c[8]) + ' tokens, all tied to its own session';
+        return text + (c[12] > 0 ? ' \u00b7 ' + FMT.usd(c[12]) + ' at list prices' : '');
     }
 
     // One chip per agent present in the data, ordered by first appearance,
@@ -2429,7 +2582,7 @@ function resetMainZoom() {
         if (HAVE_TOKENS) {
             var tdTokens = document.createElement('td');
             tdTokens.textContent = tokenText(c);
-            if (c[8]) tdTokens.title = fmt(c[8]) + ' tokens attributed from a' + (tokenKind(c) === 'e' ? 'n estimated' : ' measured') + ' UTC day of its agent\u2019s usage';
+            if (c[8]) tdTokens.title = tokenTitle(c);
             row.appendChild(tdTokens);
         }
 

@@ -332,8 +332,8 @@ has no commits of its own.
 not cover, the estimate from lines changed described under
 [Token usage](#token-usage): the same ceiling that section reports, shown
 coarsely and marked "at most". The line beneath splits the two, gives the
-rate per AI-assisted commit on the measured days alone, and prices the
-whole at API list prices. With every day measured there is no estimate and
+measured tokens per commit that was given any, and prices the whole at API
+list prices. With every day measured there is no estimate and
 the figure is exact.
 
 ### Activity per month
@@ -397,27 +397,90 @@ an older archive takes its efforts from the logs while they still hold all its
 tokens, and a scan of the same turns that ties fewer leaves the ties already
 archived alone.
 
-Tokens land only on the commits of the agent whose logs measured them, split
-across that agent's commits of the day by lines changed. Days here are UTC
-days, because that is how every agent's logs are archived: a commit made
+A commit's tokens are the tokens tied to its own session, met by its hash
+or, for a commit rewritten since, by its author time where that time is one
+archived tie's alone and one commit's that no hash met, plus its share of
+the rest of its agent's day. Only Claude Code's records hold ties (see
+[Claude Code](#claude-code)). The rest of the day is what the agent's record
+holds beyond the ties met in the history, and it goes model by model: each
+model's tokens go, by lines changed, to that day's commits of the agent
+whose trailer credits that model, or to all of them when none does. A tied
+commit gets its tied tokens whatever its trailer says, a commit with no
+trailer included; that does not change whether it counts as AI-assisted. The
+scan ties tokens only to commits that are not merges, so a merge gets them
+only in the rare case that it was made at the author time of a tied commit
+rewritten since. The rest of a day goes only to the commits of the agent
+whose logs measured it, and only to those that changed lines. Days here are
+UTC days, because that is how every agent's logs are archived: a commit made
 at 00:30 in UTC+2 takes its share from the previous UTC day, though the page
-lists it under its author's local date. A commit carries no token figure
-when:
+lists it under its author's local date. An AI-credited commit that no tie
+names carries no token figure when:
 
 - its agent's logs are not read (Cursor, Devin, aider, Gemini Code Assist or
-  any other), or
-- they cover no day on which that agent's commits changed lines.
+  any other),
+- they cover no day on which that agent's commits changed lines, so there is
+  no rate to estimate it at,
+- it changed no lines, or
+- it was made on a day its agent's logs measured, and every token of that day
+  went to other commits: tied to them, or of models that only other commits
+  of the day credit.
 
-Such a commit is never priced at another agent's rate. When the repository
-has token data, the run summary counts the AI-credited commits that carry no
-figure and names their agents. Gemini Code Assist is the name for `gemini-code-assist[bot]`,
-which GitHub credits when one of its review suggestions is accepted.
+A tie gives its tokens to the commit it names, whichever of these it is. A
+commit of the first two kinds is never priced at another agent's rate. When
+the repository has token data, the run summary counts the AI-credited
+commits of those two kinds, tied or not, and names their agents. Gemini Code
+Assist is the name for `gemini-code-assist[bot]`, which GitHub credits when
+one of its review suggestions is accepted.
 
 A day the archive does not cover for an agent, but on which that agent's
-commits changed lines, is estimated from the agent's own tokens-per-line
-ratio; a record that holds no tokens covers nothing. The result is priced at
-API list prices: each measured day at the prices in force on it, and the
-estimated days at the measured mix. Its electricity is estimated too.
+commits changed lines, is estimated commit by commit; a record that holds no
+tokens covers nothing. Each commit is estimated from the tokens per line
+changed that the commits giving the same name in their trailer were given on
+the measured days, model by model, effort by effort and counter by counter.
+The name is matched as written, so `Claude Opus 4.7` and
+`Claude Opus 4.7 (1M)` are two names. A name whose commits were given
+nothing there, or that has no commit there, such as an older model's or a
+`(1M)` name's, borrows the rate of the commits on the measured days whose
+names give a model of its family (all Opus models together, whatever their
+version or context), when those were given any, with the tokens of the model
+each of them names put under its own model; failing that, it takes the rate
+across all the agent's commits. A rate measured over few lines says little,
+so a name's own rate counts in proportion to the lines its commits changed
+on the measured days: it is blended with the rate of the other names of its
+family, or, for a name that gives no model or whose family's other names
+were given none, with the rate across all the agent's commits, as if that
+had been measured over 1,000 lines more, or a hundredth of the lines all the
+agent's commits changed there if that is more. Below that many lines it
+leans mostly on the wider rate, and well above it, it is nearly its own. A
+family's rate is blended with the rate across all the agent's commits in the
+same way. Every rate of an agent is scaled by one factor, so that the rate
+across its commits is its measured tokens over the lines its commits changed
+on the measured days: tokens tied to a commit with no trailer, and a day's
+tokens that reached no commit, were still spent on the work. The run summary
+gives the rate across every agent that has one, per AI line on measured
+days.
+
+The result is priced at API list prices: each measured day at the prices in
+force on it, and each estimated commit model by model, at the prices in force
+on its own day, as the models its rate holds. A name's own rate holds the
+models its own commits were given, and a blended rate also those of the rate
+it is blended with. A family rate holds the tokens of the model each lending
+commit names under the estimated commit's own model, priced at that model's
+list prices, and the tokens of any other model, such as a sub-agent's Haiku,
+under their own ids and prices. So the main tokens of an older model whose
+commits were given nothing on the measured days are priced at its own list
+prices as far as its rate comes from commits naming a model of its family
+that were given tokens there, and otherwise as the models whose tokens the
+agent's commits were given on the measured days, of which the rate across the
+agent's commits is made: a model whose tokens reached none of those commits
+is not among them, and when no token reached any, they are every model the
+archive recorded.
+Estimated tokens of a model the price table does not know, which is every
+Claude 3 model today, are left out of the cost and counted as
+`unpriced_estimated_tokens`.
+The lifetime cost is the measured cost plus what the priced estimates cost,
+and each commit carries the cost of its own tokens. Its electricity is
+estimated too.
 
 A cache write costs more the longer the cache keeps it, so each is priced by
 its lifetime: on a Claude model, 1.25 times the input price for five minutes
@@ -429,6 +492,19 @@ else that of the agent's whole archive, and at the one-hour price when none
 is recorded. Haiku 5.5 is priced at its rate for prompts up to 100,000
 tokens, because the archive holds daily sums, not the size of each prompt, so
 its figure is a lower bound where its prompts ran longer.
+
+Under the token chart, the table "Tokens by model and effort" gives a row
+per model and effort (per agent too, when there are several): its tokens,
+measured and estimated, how many of them are estimated, the tokens in a
+response where the log counted responses, and the cost at list prices.
+Tokens whose effort was not recorded are divided across efforts in the
+proportions the same model's recorded tokens show, else its family's, else
+those of all its agent's, counter by counter, and counted as estimated; an
+agent that records no effort keeps one row per model, its effort shown as a
+dash. The effort has no price, so this moves no cost and gives no commit
+another token. In the commit table, the Tokens cell's tooltip says how many
+of a commit's tokens are tied to its own session and how many are its share
+of the day, and what they cost.
 
 The archive is version 3. An older one is read and converted in memory
 without changing a count: version 1, which holds Claude Code's only, is read
@@ -445,12 +521,19 @@ an error rather than read or overwritten, so an older clocwork refuses a
 version 3 archive.
 
 The `tokens` block of `full_commit_data.json` carries a `method`, which a
-release raises when it changes what the same archive adds up to. A run that
-replaces an output written under an older method, or under none, prints a
-token review once, after its summary: the archive it read, how much of it
-records the effort and the cache lifetime, and the measured and lifetime cost
-estimates and the unpriced tokens before and after. The first run after an
-upgrade prints it, and a `-q` run consumes it without printing it, since it
+release raises when it changes what the same archive adds up to; it is 3
+now. Beside the totals, the block holds the table's rows (`by_model`), the
+tokens tied to commits and how many commits hold a tie (`tied_tokens`,
+`tied_commits`), and the estimated tokens no price covers
+(`unpriced_estimated_tokens`); each commit carries its tied tokens
+(`tokens_tied`) and its cost (`cost_usd`). A run that replaces an output
+written under an older method, or under none, prints a token review once,
+after its summary: the archive it read, how much of it records the effort
+and the cache lifetime, how many commits are tied to their sessions and with
+how many tokens (when any are), and the estimated tokens, the measured and
+lifetime cost estimates and the unpriced tokens before and after, followed by
+the estimated tokens no price covers when there are any. The first run after
+an upgrade prints it, and a `-q` run consumes it without printing it, since it
 writes the output all the same. `tokens` and `render` neither print nor
 consume it, and a workspace with no earlier tokens block to compare with, or
 no measured tokens before or after, has nothing to review.
@@ -487,16 +570,20 @@ where the interval holds several, and archives the tokens of the session's
 turns that led to it: each turn goes to the commit its session made next,
 shared equally when one call made several. They are kept under `commits`, in
 the Claude Code record of each turn's own UTC day, as a view of tokens the
-record already counts, so no total changes. The analysis, the page and the
-commit table do not read them yet: they still split a day's tokens by lines
-changed, as above. Only the rule that decides whether a scan replaces an
-archived record compares them (under "What is kept", above). They are
-archived now because transcripts expire.
+record already counts, so no total changes. Each commit they are tied to
+gets them, and the rule that decides whether a scan replaces an archived
+record compares them (both under "What is kept", above). Only a day whose
+transcripts were still on disk when a release that ties commits first
+scanned it holds ties; an earlier day's tokens all go to commits by model
+and lines changed.
 
-**Commits.** Claude Code's tokens land on the commits whose trailers credit
-Claude. Any Claude model is recognised, and a trailer naming none reads as
-`Claude (unknown version)` (see
-[Which commits are AI-assisted](#which-commits-are-ai-assisted)).
+**Commits.** Claude Code's tokens that are not tied land on the commits
+whose trailers credit Claude, each model's on the commits that credit that
+model when there are any that day. Any Claude model is recognised, and a
+trailer naming none reads as `Claude (unknown version)` (see
+[Which commits are AI-assisted](#which-commits-are-ai-assisted)), which
+credits no model, so it shares only in the tokens of the models no commit
+that day credits.
 
 #### Codex CLI
 
