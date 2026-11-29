@@ -168,6 +168,45 @@ class TestAnalyse(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_CLOC, "cloc not installed")
+class TestTiesOnRun(unittest.TestCase):
+    """analyse() meets the archive's ties with the history it reads from git: by a commit's full hash, and by its
+    author time for a hash the history does not hold."""
+
+    def test_a_tie_meets_a_commit_by_its_hash_and_a_rewritten_one_by_its_author_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "MyApp")
+            os.makedirs(repo)
+            fx.make_repo(repo)
+            log = subprocess.run(["git", "log", "--all", "--format=%H %at %s"], cwd=repo, check=True,
+                                 capture_output=True, text=True).stdout.splitlines()
+            made = {subject: (full, int(at)) for full, at, subject in (line.split(" ", 2) for line in log)}
+            notes = made["Notes"][0]                        # a commit with no trailer, met by its hash
+            initial_at = made["Initial"][1]                 # met by its author time, under a hash git never made
+            # The Claude Opus 4.6 commit's day, 2025-01-02: 600 Opus 4.6 tokens, of which 300 are tied to the Notes
+            # commit and 200 to a rewritten commit made at the Initial commit's author time. The 100 left go to the
+            # "Add tests" commit, the day's one commit crediting the model. $5 a million.
+            days = {}
+            tu.record(days, "2025-01-02", "claude-opus-4-6",
+                      {"input": 600, "output": 0, "cache_read": 0, "cache_write": 0}, effort="high")
+            for tied, when, n in ((notes, None, 300), ("f" * 40, initial_at, 200)):
+                tu.record_commit(days, "2025-01-02", tied, when, "claude-opus-4-6",
+                                 {"input": n, "output": 0, "cache_read": 0, "cache_write": 0}, effort="high")
+            archive = os.path.join(d, "token_usage.json")
+            tu.save(archive, {date: {"claude-code": record} for date, record in days.items()})
+            out = os.path.join(d, "out.json")
+            an.analyse(repo, out, os.path.join(d, "cache.json"), archive, report=ui.Reporter())
+            with open(out) as f:
+                written = json.load(f)
+        by_hash = {c["full_hash"]: c for c in written["commits"]}
+        figures = {subject: tuple(by_hash[full][k] for k in ("tokens", "tokens_tied", "cost_usd"))
+                   for subject, (full, _) in made.items()}
+        self.assertEqual(figures, {"Initial": (200, 200, 0.001), "Add tests": (100, 0, 0.0005),
+                                   "Notes": (300, 300, 0.0015), "Merge pull request #1 from x/feature": (0, 0, 0.0)})
+        tokens = written["summary"]["tokens"]
+        self.assertEqual((tokens["tied_commits"], tokens["tied_tokens"], tokens["measured_total"]), (2, 500, 600))
+
+
+@unittest.skipUnless(HAVE_CLOC, "cloc not installed")
 class TestNonPrMerge(unittest.TestCase):
     def test_multi_parent_commit_is_a_merge(self):
         with tempfile.TemporaryDirectory() as d:
