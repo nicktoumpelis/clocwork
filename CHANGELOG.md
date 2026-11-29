@@ -6,6 +6,8 @@ All notable changes to clocwork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
 ### Added
 
 - The token archive records the effort each turn ran at. It is version 3
@@ -42,8 +44,8 @@ All notable changes to clocwork are recorded here. The format follows
   else its agent's, counter by counter, and counted as estimated; an agent
   that records no effort keeps one row per model. The effort has no price,
   so this moves no cost. In the commit table, the Tokens cell's tooltip says
-  how many of a commit's tokens are tied to its own session, how many are
-  its share of the day, and what they cost.
+  how many of a commit's tokens are tied to its own session, how many it got
+  by lines changed, and what they cost.
 
 - The tokens block of `full_commit_data.json` carries `by_model`, the
   table's rows, `tied_tokens` and `tied_commits`, and
@@ -56,12 +58,12 @@ All notable changes to clocwork are recorded here. The format follows
   their sessions and with how many tokens (when any are), and the estimated
   tokens, the measured and lifetime cost estimates and the unpriced tokens
   before and after, with the estimated tokens no price covers when there are
-  any. `-q`
-  prints nothing, so a quiet first run consumes it. The tokens block of
-  `full_commit_data.json` now carries a `method`, the version of the rules
-  its figures were computed under, which is how a run knows the output it
-  replaces is an older one; it is 3 in this release. An output that carries
-  no `method`, as every earlier release's does, is reviewed as method 1.
+  any. `-q` prints nothing, so a quiet first run consumes it. The tokens
+  block of `full_commit_data.json` now carries a `method`, the version of
+  the rules its figures were computed under, which is how a run knows the
+  output it replaces is an older one; it is 3 in this release. An output
+  that carries no `method`, as every earlier release's does, is reviewed as
+  method 1.
 
 ### Changed
 
@@ -93,13 +95,15 @@ All notable changes to clocwork are recorded here. The format follows
   estimated commit is priced model by model at the list prices in force on
   its own day, and the lifetime cost is the measured cost plus what the
   priced estimates cost, where it was the measured cost scaled up by the
-  estimated tokens. The measured cost does not change. The run summary's
-  token line gives the rate as `per AI line on measured days`, since no
-  single rate made the estimate. Its line on the agents no logs cover says
-  their commits get no share of a day and no estimate, where it said they
-  carry no token figure, since a tie can give one of them a figure; and the
-  page's Tokens card gives its rate per commit given measured tokens, where
-  it said per AI-assisted commit, since a tied commit need not be one.
+  estimated tokens. The measured cost is computed as before; its sum is now
+  built in a fixed order, so it can differ in the last digit of the float.
+  The run summary's token line gives the rate as `per AI line on measured
+  days`, since no single rate made the estimate. Its line on the agents no
+  logs cover says their commits get no share of a day and no estimate, where
+  it said they carry no token figure, since a tie can give one of them a
+  figure; and the page's Tokens card gives its rate per commit given
+  measured tokens, where it said per AI-assisted commit, since a tied commit
+  need not be one.
 
 - For an existing workspace, the estimate and the lifetime cost can move
   either way. An older model whose commits were given no tokens on the
@@ -110,12 +114,12 @@ All notable changes to clocwork are recorded here. The format follows
   family rate are priced at its own list prices, a sub-agent's helper models
   keeping theirs; otherwise it is estimated at the rate across all the
   agent's commits, as before, and priced as the models whose tokens those
-  commits were given on the measured days. Opus 4 and 4.1
-  list at three times the price of Opus 4.5 to 5, for one. Estimated tokens
-  of a model the price table does not know, which is every Claude 3 model
-  today, are left out of the lifetime cost and counted as
-  `unpriced_estimated_tokens`, where before every estimate was priced at the
-  measured mix.
+  commits were given on the measured days, or as every model the archive
+  recorded when no token reached any of them. Opus 4 and 4.1 list at three
+  times the price of Opus 4.5 to 5, for one. Estimated tokens of a model the
+  price table does not know, which is every Claude 3 model today, are left
+  out of the lifetime cost and counted as `unpriced_estimated_tokens`, where
+  before every estimate was priced at the measured mix.
 
 - Cache writes are priced by how long the cache keeps them: on a Claude
   model, 1.25 times the input price for five minutes and 2 times for one
@@ -473,7 +477,8 @@ First public release.
 - Every number, date and unit on the page is formatted for a region locale.
 - A `clocwork(1)` manual page.
 
-[Unreleased]: https://github.com/nicktoumpelis/clocwork/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/nicktoumpelis/clocwork/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/nicktoumpelis/clocwork/compare/v0.2.0...v0.2.1
