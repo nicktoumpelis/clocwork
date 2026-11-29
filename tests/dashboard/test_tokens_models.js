@@ -11,7 +11,7 @@ const { checkAbsent } = require('./tokens_absent');
 
 const DASH = '—';
 const HEADING = 'Tokens by model and effort';
-const COST_SENTENCE = /priced per model at list prices, cache writes by how long they live, and the days nobody measured per model/;
+const COST_SENTENCE = /Cache writes are priced by how long they live, and days nobody measured are priced per model\./;
 
 const formats = locale => ({
   compact: new Intl.NumberFormat(locale, { notation: 'compact', maximumSignificantDigits: 3 }),
@@ -42,7 +42,28 @@ function expectedCells(r, f) {
   };
 }
 
+// The total row's figures: the block's own totals, approximate once any day was estimated, as on the hero card.
+function expectedTotal(T, rows, f) {
+  const all = T.measured_total + T.estimated_total;
+  const guessed = rows.reduce((n, r) => n + r.effort_estimated + r.estimated, 0);
+  const rough = T.estimated_total > 0;
+  return {
+    tokens: rough ? approx(f.compact, all) : f.compact.format(all),
+    est: guessed ? f.compact.format(guessed) : '',
+    cost: T.lifetime_cost_usd ? (rough ? approx(f.usd, T.lifetime_cost_usd) : f.usd.format(T.lifetime_cost_usd)) : '',
+  };
+}
+
 // `lead` is the number of cells before Model: 1 when an Agent column comes first.
+function checkTotal(name, tr, T, rows, f, lead) {
+  const cells = texts(tr), want = expectedTotal(T, rows, f);
+  check(cells[0] === 'Total' && cells.slice(1, lead + 2).every(c => c === ''), name + ': it says Total and nothing else before the figures');
+  check(cells[lead + 2] === want.tokens, name + ': tokens are ' + want.tokens + ' (' + cells[lead + 2] + ')');
+  check(cells[lead + 3] === want.est, name + ': of which est. is "' + want.est + '" (' + cells[lead + 3] + ')');
+  check(cells[lead + 4] === '', name + ': per response is empty');
+  check(cells[lead + 5] === want.cost, name + ': cost is "' + want.cost + '" (' + cells[lead + 5] + ')');
+}
+
 function checkRow(name, tr, r, f, lead) {
   const cells = texts(tr).slice(lead);
   const want = expectedCells(r, f);
@@ -83,6 +104,7 @@ section('the table under the chart');
     check(!!table && table.tagName === 'table', 'the table exists inside the token section');
     check(!!body && body.tagName === 'tbody' && body.parentNode === table, 'its body is addressable and belongs to it');
     check(!!heading && heading.parentNode === table.parentNode, 'the heading is "' + HEADING + '", beside the table');
+    check(!!heading.id && table.getAttribute('aria-labelledby') === heading.id, 'the heading names the table: aria-labelledby "' + table.getAttribute('aria-labelledby') + '", heading id "' + heading.id + '"');
     // An Agent column comes first when the rows hold more than one agent, as a real workspace's can.
     const lead = new Set(rows.map(r => r.source)).size > 1 ? 1 : 0;
     const th = headers(table);
@@ -101,6 +123,12 @@ section('the table under the chart');
 
     section('every row, against by_model');
     rows.forEach((r, i) => checkRow(r.label + ' ' + r.effort + ' (' + r.source + ')', body.children[i], r, en, lead));
+    if (lead) {
+      const label = key => ((T.sources || []).filter(s => s.key === key)[0] || { label: key }).label;
+      check(rows.every((r, i) => texts(body.children[i])[0] === label(r.source)), 'each row names its agent by label');
+    }
+    section('the total row, against the summary');
+    checkTotal('Total', body.children[body.children.length - 1], T, rows, en, lead);
   }
 }
 
@@ -130,8 +158,8 @@ if (!real) {
         'its cost is in the approximate form: ' + texts(wholeRow)[5]);
   const others = body.children.filter(tr => tr !== wholeRow);
   check(others.every(tr => tr.className.indexOf('estimated-row') < 0), 'no other row, the total included, carries the class');
-  check(others.every(tr => texts(tr)[2].indexOf('~') < 0 && texts(tr)[5].indexOf('~') < 0 && texts(tr)[2] !== ''),
-        'and none shows a tokens or cost figure as approximate');
+  check(others.slice(0, -1).every(tr => texts(tr)[2].indexOf('~') < 0 && texts(tr)[5].indexOf('~') < 0 && texts(tr)[2] !== ''),
+        'and no other model row shows a tokens or cost figure as approximate');
 
   section('rows with no turns, and with no recorded effort');
   const noTurns = rows.filter(r => !r.turns);
@@ -148,11 +176,13 @@ if (!real) {
   const sum = rows.reduce((n, r) => n + r.effort_estimated + r.estimated, 0);
   check(total.className.split(/\s+/).indexOf('total-row') >= 0, 'it is marked as the total');
   check(texts(total)[0] === 'Total' && texts(total)[1] === '', 'it says Total');
-  check(texts(total)[2] === en.compact.format(T.measured_total + T.estimated_total),
-        'its tokens are measured_total plus estimated_total: ' + texts(total)[2]);
-  check(texts(total)[3] === en.compact.format(sum), 'its of which est. is the sum of the rows’: ' + texts(total)[3]);
+  check(T.estimated_total > 0, 'sanity: the fixture has days nobody measured');
+  check(texts(total)[2] === approx(en.compact, T.measured_total + T.estimated_total) && texts(total)[2].indexOf('~') === 0,
+        'its tokens are measured_total plus estimated_total, approximate as the hero card is: ' + texts(total)[2]);
+  check(texts(total)[3] === en.compact.format(sum), 'its of which est. is the sum of the rows\u2019: ' + texts(total)[3]);
   check(texts(total)[4] === '', 'its per response is empty');
-  check(texts(total)[5] === en.usd.format(T.lifetime_cost_usd), 'its cost is lifetime_cost_usd: ' + texts(total)[5]);
+  check(texts(total)[5] === approx(en.usd, T.lifetime_cost_usd) && texts(total)[5].indexOf('~') === 0,
+        'its cost is lifetime_cost_usd, approximate: ' + texts(total)[5]);
 
   section('no agent column with one agent');
   check(new Set(rows.map(r => r.source)).size === 1, 'sanity: one agent');
@@ -167,8 +197,20 @@ if (!real) {
   const { T: M, rows, body } = model(moved);
   const total = body.children[body.children.length - 1];
   check(rows.reduce((n, r) => n + r.tokens + r.estimated, 0) !== M.measured_total + M.estimated_total, 'sanity: the totals no longer match the rows');
-  check(texts(total)[2] === en.compact.format(M.measured_total + M.estimated_total), 'tokens: ' + texts(total)[2]);
-  check(texts(total)[5] === en.usd.format(5555), 'cost: ' + texts(total)[5]);
+  check(texts(total)[2] === approx(en.compact, M.measured_total + M.estimated_total), 'tokens: ' + texts(total)[2]);
+  check(texts(total)[5] === approx(en.usd, 5555), 'cost: ' + texts(total)[5]);
+}
+
+section('the total is exact when every day was measured');
+if (!real) {
+  // With nothing estimated the totals are the measured ones, and a figure with nothing uncertain in it is not approximate.
+  const exact = load({ raw: R => { R.summary.tokens.estimated_total = 0; } });
+  const { T: X, rows, body } = model(exact);
+  const total = texts(body.children[body.children.length - 1]);
+  check(X.estimated_total === 0, 'sanity: no estimated tokens in the totals');
+  check(total[2] === en.compact.format(X.measured_total) && total[2].indexOf('~') < 0, 'tokens: ' + total[2]);
+  check(total[5] === en.usd.format(X.lifetime_cost_usd) && total[5].indexOf('~') < 0, 'cost: ' + total[5]);
+  checkTotal('Total', body.children[body.children.length - 1], X, rows, en, 0);
 }
 
 section('locale');
@@ -181,8 +223,9 @@ if (!real) {
   check(body.children.slice(0, rows.length).every((tr, i) => texts(tr).join('|') === want(rows[i]).join('|')),
         'every row reads in German: ' + texts(body.children[0]).join(' | '));
   const total = texts(body.children[body.children.length - 1]);
-  check(total[2] === de.compact.format(G.measured_total + G.estimated_total) && total[3] === de.compact.format(rows.reduce((n, r) => n + r.effort_estimated + r.estimated, 0))
-        && total[5] === de.usd.format(G.lifetime_cost_usd), 'and so does the total: ' + total.join(' | '));
+  const wantTotal = expectedTotal(G, rows, de);
+  check(total[2] === wantTotal.tokens && total[3] === wantTotal.est && total[5] === wantTotal.cost && wantTotal.tokens !== expectedTotal(G, rows, en).tokens,
+        'and so does the total: ' + total.join(' | '));
   check(rows.some(r => r.cost_usd && de.usd.format(r.cost_usd) !== en.usd.format(r.cost_usd)), 'sanity: German and US figures differ');
 }
 
@@ -199,12 +242,22 @@ section('several agents');
         'each row names its agent by label: ' + body.children.slice(0, rows.length).map(tr => texts(tr)[0]).filter((v, i, a) => a.indexOf(v) === i).join(', '));
   check(body.children.every(tr => tr.children.map(td => td.className).join() === 'text,text,text,,,,'), 'the three name cells are text');
   rows.forEach((r, i) => checkRow(label(r.source) + ' ' + r.label + ' ' + r.effort, body.children[i], r, en, 1));
-  const total = body.children[body.children.length - 1];
-  check(texts(total)[0] === 'Total' && texts(total)[3] === en.compact.format(S.measured_total + S.estimated_total),
-        'the total row’s tokens are measured_total plus estimated_total: ' + texts(total)[3]);
-  check(texts(total)[6] === en.usd.format(S.lifetime_cost_usd), 'and its cost is lifetime_cost_usd');
+  checkTotal('Total', body.children[body.children.length - 1], S, rows, en, 1);
   const gemini = find(rows, { source: 'gemini' })[0];
   check(texts(body.children[rows.indexOf(gemini)])[2] === DASH, 'a source that records no effort shows a dash');
+}
+
+section('an agent the sources do not list');
+{
+  // The Agent column names an agent by the label of its sources entry; one that has none shows its key.
+  const lost = load({ variant: 'sources', raw: R => { R.summary.tokens.sources = R.summary.tokens.sources.filter(s => s.key !== 'codex'); } });
+  const { T: L, rows, body } = model(lost);
+  const label = key => (L.sources.filter(s => s.key === key)[0] || { label: key }).label;
+  check(!L.sources.some(s => s.key === 'codex') && rows.some(r => r.source === 'codex'), 'sanity: codex rows remain, its sources entry does not');
+  check(body.children.slice(0, rows.length).every((tr, i) => texts(tr)[0] === label(rows[i].source)), 'each row names its agent by label, or by key without one');
+  const codex = body.children.filter((tr, i) => i < rows.length && rows[i].source === 'codex');
+  check(codex.length > 0 && codex.every(tr => texts(tr)[0] === 'codex'), 'the rows of the agent with no entry read its key: ' + codex.map(tr => texts(tr)[0]).join(', '));
+  check(body.children.filter((tr, i) => i < rows.length && rows[i].source === 'claude-code').every(tr => texts(tr)[0] === 'Claude Code'), 'and the others keep their labels');
 }
 
 section('the cost note');
@@ -239,7 +292,7 @@ section('an output written before commits carried tied tokens and cost');
   } });
   const shown = old.byId('allCommitsBody').children.filter(r => r.className.indexOf('detail-row') < 0);
   const withTokens = shown.filter(r => r.children[8].title);
-  check(withTokens.length > 0, 'sanity: shown commits carry a figure (' + withTokens.length + ')');
+  if (!real) check(withTokens.length > 0, 'sanity: shown commits carry a figure (' + withTokens.length + ')');
   check(shown.every(r => !/undefined|NaN|null/.test(r.children[8].textContent + (r.children[8].title || ''))), 'no token cell or title reads undefined or NaN');
   check(withTokens.every(r => !/\$|list price|tied/.test(r.children[8].title)), 'a title carries no cost and no tied tokens, which it was never given');
   check(withTokens.every(r => /tokens attributed from an? (measured|estimated) UTC day of its agent’s usage$/.test(r.children[8].title)), 'it keeps its earlier wording');

@@ -8,8 +8,8 @@ const page = load({ tokens: false });
 check(page.RAW.summary.tokens.per_day.length === 0 && page.RAW.commits.every(c => !c[8]), 'the variant really carries no token data');
 checkAbsent(page, check, section);
 
-// A table of rows is built from by_model alone, so rows in a block with no
-// token days must not bring the table back.
+// Were the table built from by_model alone, rows in a block with no token
+// days would bring it back; they must not.
 const stray = load({ tokens: false, raw: R => {
   R.summary.tokens.by_model = [{ source: 'claude-code', label: 'Opus 4.6', model: 'claude-opus-4-6', effort: 'high', tokens: 1000,
                                  effort_estimated: 0, estimated: 0, turns: 1, turn_tokens: 1000, cost_usd: 1.5 }];

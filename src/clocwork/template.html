@@ -704,7 +704,7 @@ var THEME = (function() {
                 <th class="sortable" data-sort="churn" title="Sorts by lines added plus lines deleted">+/-</th>
                 <th class="sortable" data-sort="net">Net</th>
                 <th class="sortable" data-sort="cumulative">Cumulative</th>
-                <th class="sortable" data-sort="tokens" title="Tokens attributed to the commit: its agent's measured or estimated total for the UTC day the commit was made on, split across that agent's commits of that day by lines changed">Tokens</th>
+                <th class="sortable" data-sort="tokens" title="Tokens attributed to the commit: those tied to its own session, plus its share of the rest of its agent's day, split by lines changed among the commits that credit each model. For a day nobody measured, an estimate from the lines changed.">Tokens</th>
             </tr></thead>
             <tbody id="allCommitsBody"></tbody>
         </table>
@@ -2137,8 +2137,7 @@ function resetMainZoom() {
         'at their own rates, and scales with the same ceiling: it is what this usage would cost through ' +
         'the API, not what a subscription charges. ' +
         // Method 3 prices each commit and each estimated day by model; earlier output did not.
-        (T.method >= 3 ? 'Every cost shown, a commit\u2019s or a model\u2019s, is priced per model at list prices, ' +
-            'cache writes by how long they live, and the days nobody measured per model. ' : '') +
+        (T.method >= 3 ? 'Cache writes are priced by how long they live, and days nobody measured are priced per model. ' : '') +
         'Models whose list price rises with prompt length are ' +
         'priced at their base rate, because the archive keeps daily sums rather than request sizes.';
 
@@ -2194,9 +2193,13 @@ function resetMainZoom() {
             if (withAgent) values.unshift(names[r.source] || r.source);
             body.appendChild(line(values, whole ? 'estimated-row' : ''));
         });
-        // The totals are the block's own: the rows are rounded one by one.
-        var totals = ['Total', '', FMT.compact(T.measured_total + T.estimated_total), guessedTotal ? FMT.compact(guessedTotal) : '',
-            '', T.lifetime_cost_usd ? FMT.usd(T.lifetime_cost_usd) : ''];
+        // The totals are the block's own: the rows are rounded one by one. As on
+        // the hero card, they are approximate once any day was estimated.
+        var guessedDays = T.estimated_total > 0;
+        var allTokens = T.measured_total + T.estimated_total;
+        var totals = ['Total', '', guessedDays ? FMT.compact.approx(allTokens) : FMT.compact(allTokens),
+            guessedTotal ? FMT.compact(guessedTotal) : '', '',
+            T.lifetime_cost_usd ? (guessedDays ? FMT.usd.approx(T.lifetime_cost_usd) : FMT.usd(T.lifetime_cost_usd)) : ''];
         if (withAgent) totals.splice(1, 0, '');
         body.appendChild(line(totals, 'total-row'));
 
@@ -2219,7 +2222,9 @@ function resetMainZoom() {
 
         // The commit table's card, which scrolls sideways on a narrow screen.
         var heading = document.createElement('h2');
+        heading.id = 'tokenModelsHeading';
         heading.textContent = 'Tokens by model and effort';
+        table.setAttribute('aria-labelledby', heading.id);
         var card = document.createElement('div');
         card.className = 'jump-table';
         card.appendChild(heading);

@@ -146,9 +146,16 @@ section('tokens column');
   }
   check(rows().every(r => cells(r)[7] === expected(rawOf(r))), 'token cells show the attributed figure, approximate on estimated days, blank when none');
   check(rows().some(r => cells(r)[7] !== '') && rows().filter(r => cells(r)[3] === MISC).every(r => cells(r)[7] === ''), 'AI commits carry tokens, merges do not');
-  const withTokens = rows().find(r => cells(r)[7] !== '');
-  const title = withTokens && withTokens.children[8].title;
-  check(!!title && title.indexOf(en(rawOf(withTokens)[8])) >= 0 && /measured|estimated/.test(title), 'token cell title gives the exact count and whether the day was measured or estimated: ' + title);
+  // What a title must say follows from the commit's own tokens (c[8]), kind (c[9]) and tied tokens (c[11]): the
+  // exact count always, its own session when some are tied, and the kind of day when some are its share of one.
+  const withTokens = rows().filter(r => cells(r)[7] !== '');
+  const says = r => {
+    const c = rawOf(r), t = r.children[8].title || '', tied = c[11] > 0, share = c[8] - (c[11] || 0) > 0;
+    const day = (c[9] || kind[c[2]]) === 'e' ? 'an estimated UTC day' : 'a measured UTC day';
+    return t.indexOf(en(c[8])) >= 0 && tied === /tied to its own session/.test(t) && share === (t.indexOf(day) >= 0) && !/UTC day/.test(t.replace(day, ''));
+  };
+  check(withTokens.length > 0 && withTokens.every(says),
+        'token cell title gives the exact count, the tokens tied to the commit\u2019s own session, and whether the rest is a share of a measured or an estimated day: ' + (withTokens[0] && withTokens[0].children[8].title));
   thTokens.fire('click');
   const tok = rows().map(r => rawOf(r)[8]);
   check(thTokens.getAttribute('data-dir') === 'desc' && tok.every((v, i) => i === 0 || tok[i - 1] >= v), 'clicking Tokens sorts largest first');
