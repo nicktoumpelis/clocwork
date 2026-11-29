@@ -446,8 +446,9 @@ version or context), when those were given any, with the tokens of the model
 each of them names put under its own model; failing that, it takes the rate
 across all the agent's commits. A rate measured over few lines says little,
 so a name's own rate counts in proportion to the lines its commits changed
-on the measured days: it is blended with its family's rate, or with the rate
-across all the agent's commits for a name that gives no model, as if that
+on the measured days: it is blended with the rate of the other names of its
+family, or, for a name that gives no model or whose family's other names
+were given none, with the rate across all the agent's commits, as if that
 had been measured over 1,000 lines more, or a hundredth of the lines all the
 agent's commits changed there if that is more. Below that many lines it
 leans mostly on the wider rate, and well above it, it is nearly its own. A

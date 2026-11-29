@@ -84,17 +84,18 @@ All notable changes to clocwork are recorded here. The format follows
   the rate across all the agent's commits; one factor per agent keeps that
   rate at its measured tokens over the lines its commits changed on the
   measured days. A name's own rate counts in proportion to the lines its
-  commits changed there: it is blended with its family's rate, or the rate
-  across all the agent's commits, as if that had been measured over 1,000
-  lines more, or a hundredth of all the agent's measured lines if that is
-  more, so below about that many lines it leans mostly on the wider rate. A
-  family's rate is blended with the rate across all the agent's commits the
-  same way. Each estimated commit is priced model by model at the list
-  prices in force on its own day, and the lifetime cost is the measured cost
-  plus what the priced estimates cost, where it was the measured cost scaled
-  up by the estimated tokens. The measured cost does not change. The run
-  summary's token line gives the rate as `per AI line on measured days`,
-  since no single rate made the estimate.
+  commits changed there: it is blended with the rate of its family's other
+  names, or else the rate across all the agent's commits, as if that had
+  been measured over 1,000 lines more, or a hundredth of all the agent's
+  measured lines if that is more, so below about that many lines it leans
+  mostly on the wider rate, and its own tokens count once. A family's rate
+  is blended with the rate across all the agent's commits the same way. Each
+  estimated commit is priced model by model at the list prices in force on
+  its own day, and the lifetime cost is the measured cost plus what the
+  priced estimates cost, where it was the measured cost scaled up by the
+  estimated tokens. The measured cost does not change. The run summary's
+  token line gives the rate as `per AI line on measured days`, since no
+  single rate made the estimate.
 
 - For an existing workspace, the estimate and the lifetime cost can move
   either way. An older model whose commits were given no tokens on the

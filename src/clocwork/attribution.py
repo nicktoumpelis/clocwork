@@ -6,11 +6,12 @@ tied to a commit the same way. This module names the things the rest of the attr
 the archive itself settles: on a day an agent's usage was measured, each archived tie is given to the commit it was
 spent on (`meet`), and the rest of the day goes to that day's commits by the lines they changed (`measured`). A commit
 of a day nobody measured is estimated from the tokens per line the commits giving its agent's name were given on the
-measured days, by model, effort and counter, leaning the more on its family's or every agent's rate the fewer lines
-those commits changed, or from that wider rate alone for a name whose own commits there were given nothing or that has
-none there (`profiles`, `estimated`); `attribute` gives both. Tokens of no recorded effort are divided across the
-efforts their model, its family or its agent recorded (`effort_shares`, `divide_effort`), for showing tokens by effort:
-the effort has no price, so this moves no cost and gives no commit another token.
+measured days, by model, effort and counter, leaning the more on the rate of its family's other names, or every
+agent's, the fewer lines those commits changed, or from its family's or every agent's rate alone for a name whose own
+commits there were given nothing or that has none there (`profiles`, `estimated`); `attribute` gives both. Tokens of no
+recorded effort are divided across the efforts their model, its family or its agent recorded (`effort_shares`,
+`divide_effort`), for showing tokens by effort: the effort has no price, so this moves no cost and gives no commit
+another token.
 
 A mix is that table: `{(model, effort): {key: count}}`, where every cell holds all of KEYS (the four counters and the
 two parts of `cache_write` that a bucket may carry), so that sums and differences need no case for a missing key. A
@@ -249,11 +250,13 @@ class Profiles:
 
     def of(self, agent):
         """The mix per line `agent` is estimated at, as a new mix. It is built from three levels, each a parent of the
-        next. The pool is the pooled rate of every measured agent, as measured. An agent of a Claude family has a
-        family level: the pooled rate of the family's measured agents (itself among them, if it changed lines
-        there), with the tokens of the model each lending agent names put under the estimated agent's own model id,
-        so that they are priced as that model; cells of a helper model keep their name. And an agent
-        has its own level: the rate its own commits on measured days, under its exact name, were given.
+        next. The pool is the pooled rate of every measured agent, as measured. An agent has its own level: the rate
+        its own commits on measured days, under its exact name, were given. An agent of a Claude family has a
+        family level: the pooled rate of the family's measured agents, with the tokens of the model each lending
+        agent names put under the estimated agent's own model id, so that they are priced as that model; cells of a
+        helper model keep their name. When the agent has an own level, its family level is made of the family's
+        other agents only, so that its own tokens count once; when it has none, the family level pools every agent
+        of the family, itself among them if it changed lines there.
 
         The family level is blended with the pool, and the own level with the family level where there is one,
         else with the pool (`_blend`), as if the parent had been measured over SMALL_SAMPLE_LINES more lines, or
@@ -271,12 +274,14 @@ class Profiles:
             add(rate, self._whole, 1 / self._lines_of(list(self._received)))
         else:
             rate = self._per_line(list(self._received))
+        own = self._holds([agent])
         read = model_of_agent(agent)
         if read is not None:
-            family = [other for other in self._received if (model_of_agent(other) or (None,))[0] == read[0]]
+            family = [other for other in self._received if (model_of_agent(other) or (None,))[0] == read[0]
+                      and not (own and other == agent)]
             if self._holds(family):
                 rate = _blend(self._per_line(family, id_of_agent(agent)), self._lines_of(family), rate, prior)
-        if self._holds([agent]):
+        if own:
             rate = _blend(self._per_line([agent]), self._lines[agent], rate, prior)
         return rate
 

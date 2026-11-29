@@ -762,8 +762,8 @@ class TestSmallSampleSummary(unittest.TestCase):
     def test_a_name_measured_over_two_lines_estimates_near_the_pooled_figure_and_moves_no_measured_one(self):
         # On the measured day 1,000 Sonnet 5.5 lines were given 10,000,000 tokens and a 2-line Opus 4.6 commit
         # 3,000,000; 100 Opus 4.6 commits of 300 lines on a day nobody measured. The prior is 1,000 lines. The pool
-        # is 13,000,000/1,002 a line; Opus 4.6's family (itself) blends its 1,500,000 a line 2/1,002 with it, and its
-        # own rate blends 1,500,000 a line 2/1,002 with that family rate: 18,904.36 a line, 567,130,765 for the
+        # is 13,000,000/1,002 a line; Opus 4.6 has no other name in its family, so its own 1,500,000 a line is
+        # blended once, with the pool: (3,000,000 + 1,000 x pool)/1,002 = 15,942.17 a line, 478,265,027 for the
         # 30,000 lines (the attribution's tests give the arithmetic). Its own 1,500,000 a line would give
         # 45,000,000,000, and the pool 389,221,557.
         archive = claude_archive({DAY: ([(SONNET, "high", 10_000_000), ("claude-opus-4-6", "high", 3_000_000)], {})})
@@ -772,7 +772,7 @@ class TestSmallSampleSummary(unittest.TestCase):
         blended = an.token_summary(archive, results)
         with mock.patch.multiple(at, SMALL_SAMPLE_LINES=0, SMALL_SAMPLE_SHARE=0):
             unblended = an.token_summary(archive, results)
-        self.assertEqual((blended["estimated_total"], unblended["estimated_total"]), (567_130_765, 45_000_000_000))
+        self.assertEqual((blended["estimated_total"], unblended["estimated_total"]), (478_265_027, 45_000_000_000))
         # The measured figures are the blend's own: 13,000,000 over 1,002 lines, $20 of Sonnet and $15 of Opus 4.6.
         self.assertEqual(blended["sources"][0]["ratio"], 13_000_000 / 1002)
         self.assertEqual(blended["measured_total"], 13_000_000)

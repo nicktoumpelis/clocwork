@@ -745,35 +745,32 @@ class TestSmallSample(unittest.TestCase):
 
     def test_a_name_measured_over_two_lines_is_estimated_near_the_pool(self):
         # Every token landed, so the scale is 1, and the 1,002 measured lines make the prior 1,000 (more than 10.02).
-        # The pool is 10,000,000/1,002 Sonnet and 3,000,000/1,002 Opus 4.6 a line, 12,974.05 in all. Opus 4.6
-        # alone is its family: 1,500,000 a line over 2 lines, blended, 1,500,000 x 2/1,002 + pool x 1,000/1,002 =
-        # 3,000,000/1,002 + 3,000,000,000/1,002^2 Opus and 10,000,000,000/1,002^2 Sonnet, 15,942.17 a line. Its
-        # own rate is the same 2 lines blended with that: 3,000,000/1,002 + family x 1,000/1,002, so Opus
-        # 3,000,000/1,002 + 3,000,000,000/1,002^2 + 3,000,000,000,000/1,002^3 = 8,964.12 and Sonnet
-        # 10,000,000,000,000/1,002^3 = 9,940.24 a line, 18,904.36 in all. The 30,000 lines are 567,130,765: the
-        # 2-line commit's own rate would make them 45,000,000,000 and the pool 389,221,557.
+        # The pool is 10,000,000/1,002 Sonnet and 3,000,000/1,002 Opus 4.6 a line, 12,974.05 in all. Opus 4.6 has no
+        # other name in its family, so its own rate, 1,500,000 a line over 2 lines, is blended once, with the pool:
+        # (3,000,000 + 1,000 x pool)/1,002, which is 3,000,000/1,002 + 3,000,000,000/1,002^2 = 5,982.05 Opus and
+        # 10,000,000,000/1,002^2 = 9,960.12 Sonnet, 15,942.17 a line. The 30,000 lines are 478,265,027: the 2-line
+        # commit's own rate would make them 45,000,000,000 and the pool 389,221,557.
         shares = at.attribute("claude-code", *self.probe())
-        self.assertEqual(round(estimated_total(shares)), 567_130_765)
+        self.assertEqual(round(estimated_total(shares)), 478_265_027)
         by_cell = {}
         for s in shares:
             if s.kind == "e":
                 at.add(by_cell, s.mix)
         self.assertEqual({cell: round(held["input"]) for cell, held in by_cell.items()},
-                         {(OPUS_4_6, "high"): 268_923_589, (SONNET, "high"): 298_207_176})
+                         {(OPUS_4_6, "high"): 179_461_436, (SONNET, "high"): 298_803_590})
 
     def test_a_name_measured_over_many_lines_keeps_nearly_its_own_rate(self):
         # Sonnet 5.5 changed 100,000 lines and was given 1,000,000, 10 a line; Opus 5.5 100,000 lines and
         # 3,000,000, 30 a line. A hundredth of the 200,000 lines is 2,000, more than 1,000, so that is the prior. The
-        # pool is 5 Sonnet and 15 Opus a line. Opus 5.5's family is itself: 30 x 100,000/102,000 + pool x
-        # 2,000/102,000 = 505/17 Opus and 5/51 Sonnet; its own rate is 30 x 100,000/102,000 + family x
-        # 2,000/102,000 = 26,005/867 Opus and 5/2,601 Sonnet, 78,020/2,601 = 29.9962 a line, within 0.004 of its own
-        # 30. 10 lines are 260,050/867 Opus and 50/2,601 Sonnet.
+        # pool is 5 Sonnet and 15 Opus a line. Opus 5.5 has no other name in its family, so its own rate is blended
+        # with the pool: 30 x 100,000/102,000 + pool x 2,000/102,000 = 505/17 Opus and 5/51 Sonnet, 1,520/51 =
+        # 29.804 a line, within 0.2 of its own 30. 10 lines are 5,050/17 Opus and 50/51 Sonnet.
         entries = {DAY: rec([(SONNET, "high", 1_000_000), (OPUS, "high", 3_000_000)])}
         commits = [commit(0, "Claude Sonnet 5.5", 100_000), commit(1, "Claude Opus 5.5", 100_000),
                    commit(2, "Claude Opus 5.5", 10, day=EARLIER)]
         found = estimates(at.attribute("claude-code", entries, commits))[2]
-        self.assertEqual(found, {(OPUS, "high"): round(260_050 / 867, 6), (SONNET, "high"): round(50 / 2_601, 6)})
-        self.assertLess(abs(sum(found.values()) / 10 - 30), 0.004)
+        self.assertEqual(found, {(OPUS, "high"): round(5_050 / 17, 6), (SONNET, "high"): round(50 / 51, 6)})
+        self.assertLess(abs(sum(found.values()) / 10 - 30), 0.2)
 
     def untied(self, lines):
         """Claude Sonnet 5.5's 1,000 lines given 10,000 Sonnet tokens, 10 a line, and a Claude (unknown version)
@@ -799,30 +796,47 @@ class TestSmallSample(unittest.TestCase):
         self.assertEqual((below, above), (round(998_800_300 / 3_996_001, 6), round(1_001_200_300 / 4_004_001, 6)))
         self.assertLess(above - below, 0.11)
 
-    def test_an_own_rate_leans_on_its_family_and_a_small_family_on_the_pool(self):
+    def test_an_own_rate_with_no_sibling_and_a_small_family_lean_on_the_pool(self):
         # The history: a scale of 8/7, 150 measured lines, so the prior is 1,000. The pool is 64/7 Sonnet and 48/7
         # Opus a line, 16 in all.
-        # Sonnet 5.5 (own 96/7 a line over 100 lines, its family itself): the family is 96/7 x 100/1,100 + pool x
-        # 1,000/1,100 = 736/77 Sonnet and 480/77 Opus; the own rate 96/7 x 100/1,100 + family x 1,000/1,100 =
-        # 8,416/847 Sonnet and 4,800/847 Opus. 70 lines: 84,160/121 = 695.537 and 48,000/121 = 396.694.
+        # Sonnet 5.5 (own 96/7 a line over 100 lines, no other Sonnet name measured): its own rate is blended with
+        # the pool, 96/7 x 100/1,100 + pool x 1,000/1,100 = 736/77 Sonnet and 480/77 Opus. 70 lines: 7,360/11 =
+        # 669.091 and 4,800/11 = 436.364.
         # Opus 4.8 (never measured) borrows Opus 5.5's family, 144/7 a line over 50 lines under its own id, blended
         # 50/1,050 with the pool: 48/49 Opus 4.8, 1,280/147 Sonnet, 320/49 Opus 5.5. 35 lines: 240/7, 6,400/21 and
         # 1,600/7. Haiku 4.5 has no family measured and takes the pool, unblended: 21 x 16 = 192 + 144.
         found = estimates(at.attribute("claude-code", *self.history()))
-        self.assertEqual(found[2], {(SONNET, "high"): round(84_160 / 121, 6), (OPUS, "high"): round(48_000 / 121, 6)})
+        self.assertEqual(found[2], {(SONNET, "high"): round(7_360 / 11, 6), (OPUS, "high"): round(4_800 / 11, 6)})
         self.assertEqual(found[3], {("claude-opus-4-8", "high"): round(240 / 7, 6),
                                     (SONNET, "high"): round(6_400 / 21, 6), (OPUS, "high"): round(1_600 / 7, 6)})
         self.assertEqual(found[4], {(SONNET, "high"): 192, (OPUS, "high"): 144})
 
     def test_one_name_alone_is_estimated_at_the_single_rate_whatever_the_prior(self):
-        # 2,400 measured over 150 lines is 16 a line. The name is its own family and the whole pool, so each blend
-        # mixes 16 with 16: 126 lines are 2,016 at the default prior, at none and at a very large one.
+        # 2,400 measured over 150 lines is 16 a line. The name has no other name in its family and is the whole pool,
+        # so its one blend mixes 16 with 16: 126 lines are 2,016 at the default prior, at none and at a very large
+        # one.
         entries = {DAY: rec([(SONNET, "high", 1800)]), NEXT_DAY: rec([(SONNET, "high", 600)])}
         commits = [commit(0, "Claude Sonnet 5.5", 100), commit(1, "Claude Sonnet 5.5", 50),
                    commit(2, "Claude Sonnet 5.5", 126, day=EARLIER)]
         for prior in (at.SMALL_SAMPLE_LINES, 0, 10 ** 9):
             with self.subTest(prior=prior), mock.patch.object(at, "SMALL_SAMPLE_LINES", prior):
                 self.assertAlmostEqual(estimated_total(at.attribute("claude-code", entries, commits)), 2016, places=6)
+
+    def test_an_own_rate_is_blended_with_its_familys_other_names_only(self):
+        # Sonnet 5.5 changed 1,000 lines and was given 10,000; Opus 5.5 100 lines and 3,000 of Opus 5.5, 30 a line;
+        # Opus 4.8 50 lines and 500 of Opus 4.8, 10 a line. Every token landed (scale 1); 1,150 lines make the prior
+        # 1,000. The pool is 10,000/1,150 Sonnet, 3,000/1,150 Opus 5.5 and 500/1,150 Opus 4.8 a line.
+        # Opus 5.5's parent is the family without it: Opus 4.8's 10 a line under claude-opus-5-5, blended 50/1,050
+        # with the pool: 10 x 50/1,050 + 3,000/1,150 x 1,000/1,050 Opus 5.5, 10,000/1,150 x 1,000/1,050 Sonnet,
+        # 500/1,150 x 1,000/1,050 Opus 4.8. Its own rate is 30 x 100/1,100 + parent x 1,000/1,100. 10 lines:
+        # 287,900/5,313 = 54.188 Opus 5.5, 400,000/5,313 = 75.287 Sonnet, 20,000/5,313 = 3.764 Opus 4.8, 133.239 in
+        # all. A parent that pooled Opus 5.5's own commits too would give 147.740.
+        entries = {DAY: rec([(SONNET, "high", 10_000), (OPUS, "high", 3_000), ("claude-opus-4-8", "high", 500)])}
+        commits = [commit(0, "Claude Sonnet 5.5", 1000), commit(1, "Claude Opus 5.5", 100),
+                   commit(2, "Claude Opus 4.8", 50), commit(3, "Claude Opus 5.5", 10, day=EARLIER)]
+        self.assertEqual(estimates(at.attribute("claude-code", entries, commits)),
+                         {3: {(OPUS, "high"): round(287_900 / 5_313, 6), (SONNET, "high"): round(400_000 / 5_313, 6),
+                              ("claude-opus-4-8", "high"): round(20_000 / 5_313, 6)}})
 
     def test_a_name_whose_own_commits_were_given_nothing_is_not_blended_with_them(self):
         # Opus 4.8 changed 100 lines and was given nothing; Opus 5.5 50 lines and 900. The own level is skipped, and
@@ -844,11 +858,12 @@ class TestSmallSample(unittest.TestCase):
         self.assertEqual(estimates(at.attribute("claude-code", entries, commits)), {3: {(SONNET, "high"): 60}})
 
     def test_with_the_line_floor_off_a_negligible_hundredth_comes_near_the_unblended_figures(self):
-        # With no floor the prior is a hundredth of the history's 150 lines, 1.5: Sonnet 5.5's 70 lines are 960.035
-        # where the unblended rate gives 960, and Opus 4.8's 35 are 715.340 where it gives 720.
+        # With no floor the prior is a hundredth of the history's 150 lines, 1.5: Sonnet 5.5's 70 lines are
+        # (96/7 x 100 + 16 x 1.5) x 70/101.5 = 97,680/101.5 = 962.365 where the unblended rate gives 960, and Opus
+        # 4.8's 35 are 715.340 where it gives 720.
         with mock.patch.object(at, "SMALL_SAMPLE_LINES", 0):
             found = estimates(at.attribute("claude-code", *self.history()))
-        self.assertAlmostEqual(sum(found[2].values()), 960.034944, places=5)
+        self.assertAlmostEqual(sum(found[2].values()), 97_680 / 101.5, places=6)
         self.assertAlmostEqual(sum(found[3].values()), 715.339806, places=5)
 
     def test_the_very_same_estimates_whatever_order_anything_comes_in(self):
