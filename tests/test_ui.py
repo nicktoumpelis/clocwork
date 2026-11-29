@@ -74,11 +74,12 @@ class TestSummaryRows(unittest.TestCase):
                          ("3,800", "2,910 AI-assisted (77%) · 880 human · 10 misc"))
         self.assertEqual(commits.plain, "Commits: 3,800 (2,910 AI-assisted, 880 human, 10 misc)")
         self.assertEqual((tokens.value, ui.joined(tokens.rest, " · ")),
-                         ("1.2B", "lifetime · 1.0M measured over 61 days · 41 AI commits carry none"))
+                         ("1.2B", "lifetime · 1.0M measured over 61 days · 41 AI commits unmeasured"))
         self.assertEqual(tokens.plain.splitlines(), [
             "Tokens: 1,203,456,789 lifetime (1,000,000 measured over 61 days, 1,202,456,789 estimated; "
             "9,577 per AI line on measured days)",
-            "41 AI commits carry no token figure (Copilot CLI, Cursor): no token logs from their agent cover their work"])
+            "41 AI commits get no share of a day and no estimate (Copilot CLI, Cursor): "
+            "no token logs from their agent cover their work"])
         self.assertEqual((tests.value, ui.joined(tests.rest, " · ")), ("38.4%", "48,213 of 125,560 code lines at main"))
         self.assertEqual(tests.plain, "Test code at main: 48,213 of 125,560 code lines (38.4%)")
         # In history order, whatever the dict's order.

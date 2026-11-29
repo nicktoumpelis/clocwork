@@ -1588,7 +1588,7 @@ var HERO = (function() {
             var estimated = T.estimated_total > 0;
             var delta = FMT.compact(T.measured_total) + ' measured over ' + fmt(T.measured_days) + ' day' + (T.measured_days === 1 ? '' : 's');
             if (estimated) delta += ', the rest estimated from lines changed on ' + fmt(estimatedDays) + ' other day' + (estimatedDays === 1 ? '' : 's');
-            if (measuredCommits) delta += ' \u00b7 ' + FMT.compact.approx(T.measured_total / measuredCommits) + ' per AI-assisted commit on measured days';
+            if (measuredCommits) delta += ' \u00b7 ' + FMT.compact.approx(T.measured_total / measuredCommits) + ' per commit given measured tokens';
             var cost = estimated && T.lifetime_cost_usd != null ? T.lifetime_cost_usd : T.cost_usd;
             if (cost) delta += ' \u00b7 ' + (estimated ? FMT.usd.approx(cost) : FMT.usdExact(cost)) + ' at API list prices';
             cards.push({ label: 'Tokens', value: estimated ? coarseTokens(T.lifetime_total) : FMT.compact(T.measured_total),
@@ -1596,7 +1596,10 @@ var HERO = (function() {
                          spark: a.months.map(function(m) { return m.tokens; }),
                          sparkTitle: 'Tokens landing on commits, per month, measured or estimated',
                          title: estimated
-                             ? 'The tokens the agents\u2019 own logs hold, plus an estimate for the days they do not cover, at each agent\u2019s own tokens per line changed on its measured days. ' +
+                             ? 'The tokens the agents\u2019 own logs hold, plus an estimate for the days they do not cover, ' +
+                               (T.method >= 3
+                                   ? 'each commit at a rate of tokens per line changed drawn from its agent\u2019s measured days, for the model its trailer names where those days measured it. '
+                                   : 'at each agent\u2019s own tokens per line changed on its measured days. ') +
                                'The estimate is a ceiling: it prices bulk deletions like written code, so the true total is plausibly nearer half. The Token Usage section below has the detail.'
                              : 'Tokens read from the agents\u2019 own logs on this machine, which cover every day their commits changed lines.' });
         }
@@ -2145,7 +2148,7 @@ function resetMainZoom() {
     var unmeasured = T.unmeasured_agent_commits || 0;
     if (unmeasured) {
         note += fmt(unmeasured) + ' AI-attributed commit' + (unmeasured === 1 ? '' : 's') + ' by ' + andList(T.unmeasured_agents) +
-            (unmeasured === 1 ? ' carries' : ' carry') + ' no token figure: no token logs from their agent cover their work, ' +
+            (unmeasured === 1 ? ' gets' : ' get') + ' no share of a day and no estimate: no token logs from their agent cover their work, ' +
             'and no commit is priced at another agent\u2019s rate. ';
     }
     document.getElementById('tokenNote').textContent = note +
@@ -2433,12 +2436,15 @@ function resetMainZoom() {
     // What the cell's tokens are made of: those the archive ties to the
     // commit's own session (c[11]), then its share of the rest of its agent's
     // day, and what they cost (c[12]). A commit with nothing tied, or from
-    // output written before either was kept, names only the day's share.
+    // output written before either was kept, names only the day's share. A
+    // tied commit counts as measured even when its day was not, so the rest
+    // of its tokens is named without saying which kind of day it came from.
     function tokenTitle(c) {
         var day = 'a' + (tokenKind(c) === 'e' ? 'n estimated' : ' measured') + ' UTC day of its agent\u2019s usage';
         var rest = c[8] - (c[11] || 0);
         var text = !(c[11] > 0) ? fmt(c[8]) + ' tokens attributed from ' + day
-            : rest > 0 ? fmt(c[8]) + ' tokens: ' + fmt(c[11]) + ' tied to its own session and ' + fmt(rest) + ' its share of ' + day
+            : rest > 0 ? fmt(c[8]) + ' tokens: ' + fmt(c[11]) + ' tied to its own session and ' + fmt(rest) +
+                ' by lines changed, its share of its agent\u2019s day or an estimate where that day was not measured'
             : fmt(c[8]) + ' tokens, all tied to its own session';
         return text + (c[12] > 0 ? ' \u00b7 ' + FMT.usd(c[12]) + ' at list prices' : '');
     }

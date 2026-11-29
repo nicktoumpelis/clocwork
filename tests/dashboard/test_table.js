@@ -151,15 +151,17 @@ section('tokens column');
   const untied = merges.filter(r => !(rawOf(r)[11] > 0));
   check(untied.length > 0 && untied.every(r => cells(r)[7] === ''), 'merges with no tied tokens carry none (' + untied.length + ' of ' + merges.length + ')');
   // What a title must say follows from the commit's own tokens (c[8]), kind (c[9]) and tied tokens (c[11]): the
-  // exact count always, its own session when some are tied, and the kind of day when some are its share of one.
+  // exact count always, its own session when some are tied, the kind of day when none are, and the rest by lines
+  // changed, with no kind of day, when only some are (a tied commit counts as measured even when its day was not).
   const withTokens = rows().filter(r => cells(r)[7] !== '');
   const says = r => {
-    const c = rawOf(r), t = r.children[8].title || '', tied = c[11] > 0, share = c[8] - (c[11] || 0) > 0;
+    const c = rawOf(r), t = r.children[8].title || '', tied = c[11] > 0, rest = c[8] - (c[11] || 0) > 0;
     const day = (c[9] || kind[c[2]]) === 'e' ? 'an estimated UTC day' : 'a measured UTC day';
-    return t.indexOf(en(c[8])) >= 0 && tied === /tied to its own session/.test(t) && share === (t.indexOf(day) >= 0) && !/UTC day/.test(t.replace(day, ''));
+    return t.indexOf(en(c[8])) >= 0 && tied === /tied to its own session/.test(t) && (!tied && rest) === (t.indexOf(day) >= 0) &&
+           (tied && rest) === /by lines changed/.test(t) && !/UTC day/.test(t.replace(day, ''));
   };
   check(withTokens.length > 0 && withTokens.every(says),
-        'token cell title gives the exact count, the tokens tied to the commit\u2019s own session, and whether the rest is a share of a measured or an estimated day: ' + (withTokens[0] && withTokens[0].children[8].title));
+        'token cell title gives the exact count, the tokens tied to the commit\u2019s own session, the kind of day for an untied commit, and the rest by lines changed for a tied one: ' + (withTokens[0] && withTokens[0].children[8].title));
   thTokens.fire('click');
   const tok = rows().map(r => rawOf(r)[8]);
   check(thTokens.getAttribute('data-dir') === 'desc' && tok.every((v, i) => i === 0 || tok[i - 1] >= v), 'clicking Tokens sorts largest first');

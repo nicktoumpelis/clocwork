@@ -824,8 +824,8 @@ def by_model(keys, entries_by_key, priced):
     of the buckets that counted them and landed whole in the row, and those
     buckets' tokens. `cost_usd` is what the row's tokens cost, measured and
     estimated, each bucket priced as cost_estimate prices it, so the rows'
-    costs add up to the lifetime cost; the effort has no price, so dividing
-    moves none of it.
+    costs add up to the lifetime cost, less what a row left out for rounding
+    to no tokens cost; the effort has no price, so dividing moves none of it.
 
     Token counts are rounded once, when a row is finished, so a row's parts
     never exceed its whole; a row of no tokens is left out. Rows are in the

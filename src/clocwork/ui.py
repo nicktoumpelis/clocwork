@@ -127,8 +127,8 @@ def summary_rows(summary, first_appearances, branch):
                  f"{t['ratio']:,.0f} per AI line on measured days)")
         if t["unmeasured_agent_commits"]:
             n = t["unmeasured_agent_commits"]
-            rest.append(f"{n:,} AI commits carry none")
-            plain += (f"\n{n} AI commits carry no token figure ({', '.join(t['unmeasured_agents'])}): "
+            rest.append(f"{n:,} AI commits unmeasured")
+            plain += (f"\n{n} AI commits get no share of a day and no estimate ({', '.join(t['unmeasured_agents'])}): "
                       "no token logs from their agent cover their work")
         rows.append(Row("Tokens", compact(t["lifetime_total"]), rest, plain))
     else:

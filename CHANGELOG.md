@@ -95,7 +95,11 @@ All notable changes to clocwork are recorded here. The format follows
   priced estimates cost, where it was the measured cost scaled up by the
   estimated tokens. The measured cost does not change. The run summary's
   token line gives the rate as `per AI line on measured days`, since no
-  single rate made the estimate.
+  single rate made the estimate. Its line on the agents no logs cover says
+  their commits get no share of a day and no estimate, where it said they
+  carry no token figure, since a tie can give one of them a figure; and the
+  page's Tokens card gives its rate per commit given measured tokens, where
+  it said per AI-assisted commit, since a tied commit need not be one.
 
 - For an existing workspace, the estimate and the lifetime cost can move
   either way. An older model whose commits were given no tokens on the
@@ -105,7 +109,8 @@ All notable changes to clocwork are recorded here. The format follows
   than at the measured window's rate alone, and the main tokens of that
   family rate are priced at its own list prices, a sub-agent's helper models
   keeping theirs; otherwise it is estimated at the rate across all the
-  agent's commits and priced at the measured mix, as before. Opus 4 and 4.1
+  agent's commits, as before, and priced as the models whose tokens those
+  commits were given on the measured days. Opus 4 and 4.1
   list at three times the price of Opus 4.5 to 5, for one. Estimated tokens
   of a model the price table does not know, which is every Claude 3 model
   today, are left out of the lifetime cost and counted as

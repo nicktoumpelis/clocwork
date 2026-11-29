@@ -93,8 +93,14 @@ const estimatedDays = T.per_day.filter(r => r[2] === 'e').length;
 const note = card(page, 'Tokens').note;
 check(note.indexOf(compact.format(T.measured_total) + ' measured over ' + int(T.measured_days) + ' days, the rest estimated from lines changed on ' + int(estimatedDays) + ' other days') === 0,
       'the note splits measured from estimated: ' + note);
-check(note.indexOf(compact.formatRange(T.measured_total / measured, T.measured_total / measured) + ' per AI-assisted commit on measured days') > 0 && measured > 0,
-      'the rate per commit rests on measured days alone');
+check(note.indexOf(compact.formatRange(T.measured_total / measured, T.measured_total / measured) + ' per commit given measured tokens') > 0 && measured > 0,
+      'the rate per commit rests on the commits given measured tokens alone');
+// The estimate is made per commit and model name since method 3; the card must not describe the earlier one rate per agent.
+check(T.method >= 3 && card(page, 'Tokens').title.indexOf('for the model its trailer names') > 0 && card(page, 'Tokens').title.indexOf('each agent’s own tokens per line') < 0,
+      'the card’s title describes the estimate as method 3 makes it: ' + card(page, 'Tokens').title);
+const method2 = load({ raw: r => { r.summary.tokens.method = 2; } });
+check(card(method2, 'Tokens').title.indexOf('each agent’s own tokens per line changed on its measured days') > 0 && card(method2, 'Tokens').title.indexOf('its trailer names') < 0,
+      'and output written under an earlier method keeps the one rate per agent');
 check(note.indexOf(new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumSignificantDigits: 2 }).formatRange(T.lifetime_cost_usd, T.lifetime_cost_usd) + ' at API list prices') > 0,
       'the cost follows the ceiling, coarse: ' + note);
 const exact = load({ raw: r => { const t = r.summary.tokens; t.estimated_total = 0; t.lifetime_total = t.measured_total; t.lifetime_cost_usd = t.cost_usd;

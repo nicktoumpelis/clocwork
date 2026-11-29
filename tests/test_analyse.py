@@ -430,7 +430,7 @@ class TestInputs(unittest.TestCase):
             self.assertEqual(by_agent["Claude Opus 4.6"]["tokens_tied"], 0)
             self.assertAlmostEqual(by_agent["Claude Opus 4.6"]["cost_usd"], 0.00175, places=4)
             self.assertEqual((by_agent["Copilot"]["tokens_tied"], by_agent["Copilot"]["cost_usd"]), (0, 0.0))
-            self.assertTrue(any("2 AI commits carry no token figure (Copilot CLI, Cursor): "
+            self.assertTrue(any("2 AI commits get no share of a day and no estimate (Copilot CLI, Cursor): "
                                 "no token logs from their agent cover their work" in r.plain for r in rec.rows), rec.rows)
 
     def test_configured_agents_are_used(self):

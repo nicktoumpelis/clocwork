@@ -332,8 +332,8 @@ has no commits of its own.
 not cover, the estimate from lines changed described under
 [Token usage](#token-usage): the same ceiling that section reports, shown
 coarsely and marked "at most". The line beneath splits the two, gives the
-rate per AI-assisted commit on the measured days alone, and prices the
-whole at API list prices. With every day measured there is no estimate and
+measured tokens per commit that was given any, and prices the whole at API
+list prices. With every day measured there is no estimate and
 the figure is exact.
 
 ### Activity per month
@@ -470,8 +470,11 @@ list prices, and the tokens of any other model, such as a sub-agent's Haiku,
 under their own ids and prices. So the main tokens of an older model whose
 commits were given nothing on the measured days are priced at its own list
 prices as far as its rate comes from commits naming a model of its family
-that were given tokens there, and otherwise at the measured mix: the models
-the archive recorded, of which the rate across the agent's commits is made.
+that were given tokens there, and otherwise as the models whose tokens the
+agent's commits were given on the measured days, of which the rate across the
+agent's commits is made: a model whose tokens reached none of those commits
+is not among them, and when no token reached any, they are every model the
+archive recorded.
 Estimated tokens of a model the price table does not know, which is every
 Claude 3 model today, are left out of the cost and counted as
 `unpriced_estimated_tokens`.

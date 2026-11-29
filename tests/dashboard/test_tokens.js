@@ -73,9 +73,11 @@ check(S.filter(s => s.top_model).every(s => note.indexOf('mostly ' + s.top_model
 if (S.some(s => s.key === 'claude-code')) check(note.indexOf('about ' + en.format(30) + ' days') > 0, 'the note gives Claude Code\u2019s retention window');
 if (T.unmeasured_agent_commits) {
   check(note.indexOf(en.format(T.unmeasured_agent_commits) + ' AI-attributed commit') >= 0 && T.unmeasured_agents.every(a => note.indexOf(a) >= 0),
-        'the note counts and names the agents whose commits carry no figure');
+        'the note counts and names the agents whose commits get no share and no estimate');
+  check(note.indexOf(' no share of a day and no estimate: no token logs from their agent cover their work') > 0 && note.indexOf('no token figure') < 0,
+        'and says what they lack without claiming that no tie gave any of them a figure');
 } else {
-  check(note.indexOf('no token figure') < 0, 'no unmeasured sentence when every AI commit has a figure');
+  check(note.indexOf('no share of a day and no estimate') < 0, 'no unmeasured sentence when every agent has a rate');
 }
 check(/prompt length/.test(note), 'the note says prices tiered by prompt length are taken at their base rate');
 
@@ -130,12 +132,14 @@ if (fixture) check(tiedRows.length > 0 && RAW.commits.some(c => c[12] > 0), 'san
 if (tiedRows.length) {
   const first = commitOf(tiedRows[0]);
   check(titleOf(tiedRows[0]) === en.format(first[8]) + ' tokens: ' + en.format(first[11]) + ' tied to its own session and ' +
-        en.format(first[8] - first[11]) + ' its share of ' + day(first) + costPart(first),
-        'a tied commit’s title names its tied tokens, its share of the day and its cost: ' + titleOf(tiedRows[0]));
+        en.format(first[8] - first[11]) + ' by lines changed, its share of its agent’s day or an estimate where that day was not measured' + costPart(first),
+        'a tied commit’s title names its tied tokens, the rest by lines changed and its cost: ' + titleOf(tiedRows[0]));
 }
+// A tied commit counts as measured even when its day was not, so its title must not call the rest a share of a measured day.
 check(tiedRows.every(r => { const c = commitOf(r), t = titleOf(r);
-        return t.indexOf(en.format(c[11]) + ' tied to its own session') > 0 && t.indexOf(en.format(c[8] - c[11]) + ' its share of a') > 0; }),
-      'every tied commit’s title names both parts');
+        return t.indexOf(en.format(c[11]) + ' tied to its own session') > 0 && t.indexOf(en.format(c[8] - c[11]) + ' by lines changed, its share of its agent’s day') > 0 &&
+               !/UTC day/.test(t); }),
+      'every tied commit’s title names both parts, and no kind of day');
 // Tokens that are all tied have no share of a day to name.
 const allTied = load({ raw: R => { R.commits.forEach(c => { if (c[11] > 0) c[11] = c[8]; }); } });
 const allRows = shownRows(allTied).filter(r => allTied.RAW.commits.find(c => c[1] === allTied.cells(r)[1])[11] > 0);
