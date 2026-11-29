@@ -1803,7 +1803,8 @@ class TestReview(unittest.TestCase):
         self.assertEqual(rows["measured"], f"$12.50 -> ${tokens['cost_usd']:,.2f}")
         self.assertEqual(rows["lifetime"], f"$20.00 -> ${tokens['lifetime_cost_usd']:,.2f}")
         self.assertEqual(rows["unpriced"], "7 -> 0 tokens")
-        self.assertEqual(list(rows), ["archive", "effort", "writes", "measured", "lifetime", "unpriced"])
+        self.assertEqual(rows["estimated"], "0 -> 0 tokens")             # the old block has no estimated_total
+        self.assertEqual(list(rows), ["archive", "effort", "writes", "estimated", "measured", "lifetime", "unpriced"])
         self.assertGreater(tokens["cost_usd"], 0)       # the new figure is a price, not a placeholder
 
     def test_the_commits_tied_to_their_sessions_follow_the_writes(self):
@@ -1815,7 +1816,8 @@ class TestReview(unittest.TestCase):
                 rows = an.review_rows(self.PREVIOUS, dict(tokens, tied_commits=tied_commits, tied_tokens=tied_tokens),
                                       self.ARCHIVE)
                 self.assertEqual([label for label, _ in rows],
-                                 ["archive", "effort", "writes", "commits", "measured", "lifetime", "unpriced"])
+                                 ["archive", "effort", "writes", "commits", "estimated", "measured", "lifetime",
+                                  "unpriced"])
                 self.assertEqual(dict(rows)["commits"], text)
 
     def test_estimated_tokens_no_price_covers_end_the_unpriced_row(self):
@@ -1839,6 +1841,20 @@ class TestReview(unittest.TestCase):
         self.assertEqual((tokens["estimated_total"], tokens["unpriced_estimated_tokens"]), (2400, 2400))
         self.assertEqual(dict(an.review_rows(self.PREVIOUS, tokens, archive))["unpriced"],
                          "7 -> 1,200 tokens, and 2,400 estimated")
+
+    def test_the_estimate_is_shown_before_and_after(self):
+        tokens = dict(an.token_summary(self.ARCHIVE, []), estimated_total=7_654_321)
+        for previous, text in ((dict(self.PREVIOUS, estimated_total=1_234_567), "1,234,567 -> 7,654,321 tokens"),
+                               (self.PREVIOUS, "0 -> 7,654,321 tokens"),
+                               (dict(self.PREVIOUS, estimated_total="1234567"), "0 -> 7,654,321 tokens")):
+            with self.subTest(previous=previous.get("estimated_total")):
+                self.assertEqual(dict(an.review_rows(previous, tokens, self.ARCHIVE))["estimated"], text)
+
+    def test_the_estimate_follows_the_commits_tied_and_comes_before_the_costs(self):
+        tokens = dict(an.token_summary(self.ARCHIVE, []), tied_commits=2, tied_tokens=300)
+        labels = [label for label, _ in an.review_rows(self.PREVIOUS, tokens, self.ARCHIVE)]
+        self.assertEqual(labels.index("estimated"), labels.index("commits") + 1)
+        self.assertEqual(labels.index("measured"), labels.index("estimated") + 1)
 
     def test_no_commit_tied_is_no_commits_row(self):
         tokens = an.token_summary(self.ARCHIVE, [])
@@ -2022,7 +2038,7 @@ class TestReviewOnRun(unittest.TestCase):
         tu.save(self.archive, a_review_archive())
         data, reviews = self.run_analyse()
         self.assertEqual((data["summary"]["tokens"]["method"], reviews), (3, []))     # no output before this one
-        self.old_output(cost_usd=1.5, measured_total=3900)
+        self.old_output(cost_usd=1.5, measured_total=3900, estimated_total=12_345)
         open(tu.kept_copy(self.archive, 2), "w").close()
         data, reviews = self.run_analyse()
         self.assertEqual(len(reviews), 1)
@@ -2031,6 +2047,8 @@ class TestReviewOnRun(unittest.TestCase):
         rows = dict(rows)
         self.assertEqual(rows["archive"],
                          "2 days, 4,000 tokens (was 3,900); the version 2 archive is kept as token_usage.v2.json")
+        # The fixture's one Claude commit was made on no archived day, and none of its commits on those days: no rate.
+        self.assertEqual(rows["estimated"], "12,345 -> 0 tokens")
         self.assertEqual(rows["measured"], f"$1.50 -> ${data['summary']['tokens']['cost_usd']:,.2f}")
         self.assertEqual(data["summary"]["tokens"]["method"], 3)
         self.assertEqual(self.run_analyse()[1], [])                                  # the output now says method 3

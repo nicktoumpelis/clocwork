@@ -517,10 +517,10 @@ tokens tied to commits and how many commits hold a tie (`tied_tokens`,
 written under an older method, or under none, prints a token review once,
 after its summary: the archive it read, how much of it records the effort
 and the cache lifetime, how many commits are tied to their sessions and with
-how many tokens (when any are), and the measured and lifetime cost estimates
-and the unpriced tokens before and after, followed by the estimated tokens
-no price covers when there are any. The first run after an upgrade
-prints it, and a `-q` run consumes it without printing it, since it
+how many tokens (when any are), and the estimated tokens, the measured and
+lifetime cost estimates and the unpriced tokens before and after, followed by
+the estimated tokens no price covers when there are any. The first run after
+an upgrade prints it, and a `-q` run consumes it without printing it, since it
 writes the output all the same. `tokens` and `render` neither print nor
 consume it, and a workspace with no earlier tokens block to compare with, or
 no measured tokens before or after, has nothing to review.

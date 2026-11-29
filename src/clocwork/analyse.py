@@ -1015,10 +1015,10 @@ def review_rows(previous, tokens, archive_days, kept=None):
     """What the first run after a change of method says about the figures, as
     (label, text) rows: the archive it read, how much of it records the model
     effort and the cache lifetime, how many commits the archive ties tokens to
-    and how many tokens those are (a row left out when there are none), and
-    the three figures that priced it, before and after. The last of those, the
-    measured tokens no price covers, ends with the estimated tokens no price
-    covers when there are any.
+    and how many tokens those are (a row left out when there are none), the
+    estimated tokens, and the three figures that priced it, each before and
+    after. The last of those, the measured tokens no price covers, ends with
+    the estimated tokens no price covers when there are any.
 
     `previous` is the old output's tokens block as it was read from disk,
     `tokens` the new one and `archive_days` what the new one was computed
@@ -1060,11 +1060,15 @@ def review_rows(previous, tokens, archive_days, kept=None):
     def dollars(key):
         return f"${figure(previous, key):,.2f} -> ${tokens[key]:,.2f}"
 
-    unpriced = f"{int(figure(previous, 'unpriced_tokens')):,} -> {tokens['unpriced_tokens']:,} tokens"
+    def counted(key):
+        return f"{int(figure(previous, key)):,} -> {tokens[key]:,} tokens"
+
+    unpriced = counted("unpriced_tokens")
     if tokens["unpriced_estimated_tokens"] > 0:
         unpriced += f", and {tokens['unpriced_estimated_tokens']:,} estimated"
     return [("archive", archive), ("effort", effort), ("writes", writes)] + commits + [
-            ("measured", dollars("cost_usd")), ("lifetime", dollars("lifetime_cost_usd")), ("unpriced", unpriced)]
+            ("estimated", counted("estimated_total")), ("measured", dollars("cost_usd")),
+            ("lifetime", dollars("lifetime_cost_usd")), ("unpriced", unpriced)]
 
 
 def unmeasured_agents(results, measured_keys):

@@ -53,9 +53,10 @@ All notable changes to clocwork are recorded here. The format follows
 - A `run` that replaces an output written under older token rules prints a
   token review once, after its summary: the archive it read, how much of it
   records the effort and the cache lifetime, how many commits are tied to
-  their sessions and with how many tokens (when any are), and the measured
-  and lifetime cost estimates and the unpriced tokens before and after, with
-  the estimated tokens no price covers when there are any. `-q`
+  their sessions and with how many tokens (when any are), and the estimated
+  tokens, the measured and lifetime cost estimates and the unpriced tokens
+  before and after, with the estimated tokens no price covers when there are
+  any. `-q`
   prints nothing, so a quiet first run consumes it. The tokens block of
   `full_commit_data.json` now carries a `method`, the version of the rules
   its figures were computed under, which is how a run knows the output it
