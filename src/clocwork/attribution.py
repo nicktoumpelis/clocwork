@@ -1,10 +1,13 @@
-"""Which commit gets which archived tokens: the vocabulary of that decision, and the decision for measured days.
+"""Which commit gets which archived tokens: the vocabulary of that decision, the decision for measured days, and the
+estimate for the days nobody measured.
 
 The archive (see tokens.py) keeps what a day's sessions used as a table of counts per model and effort, and the
 tokens tied to a commit the same way. This module names the things the rest of the attribution is written in, and
 decides what the archive itself settles: on a day an agent's usage was measured, each archived tie is given to the
 commit it was spent on (`meet`), and the rest of the day goes to that day's commits by the lines they changed
-(`measured`).
+(`measured`). A commit of a day nobody measured is estimated from what its own agent spent a line on the measured days,
+by model, effort and counter, or from its family's or every agent's rate when its agent was never measured
+(`profiles`, `estimated`); `attribute` gives both.
 
 A mix is that table: `{(model, effort): {key: count}}`, where every cell holds all of KEYS (the four counters and the
 two parts of `cache_write` that a bucket may carry), so that sums and differences need no case for a missing key. A
@@ -66,8 +69,9 @@ def less(mix, other):
 
 def total(mix):
     """The tokens in a mix: its four counters over every cell. The keys in WRITES are parts of `cache_write`, so
-    adding them would count them twice."""
-    return sum(counts[k] for counts in mix.values() for k in tokens.COUNTERS)
+    adding them would count them twice. The cells are summed in order, so the total of a mix does not depend on the
+    order its cells were made in."""
+    return sum(mix[cell][k] for cell in sorted(mix) for k in tokens.COUNTERS)
 
 
 def model_of_id(model):
@@ -214,3 +218,98 @@ def measured(key, entries, commits):
         if recipients:
             shares.extend(_spread(date, less(mix_of(record["models"]), tied), recipients))
     return shares
+
+
+class Profiles:
+    """What one archive reader's agents spent a line changed, as `profiles` measured it: `of(agent)` is a mix per line,
+    or None for every agent when nothing measured landed on a commit of theirs.
+
+    `received` holds, for each agent with a commit that changed lines on a measured day (in order of its first such
+    commit), the mix its commits were given there, and `lines` the lines they changed; `scale` is the factor that
+    makes those rates give back all the reader measured."""
+
+    def __init__(self, received, lines, scale):
+        self._received = received
+        self._lines = lines
+        self._scale = scale
+
+    def of(self, agent):
+        """The mix per line `agent` is estimated at, as a new mix. An agent measured under its exact name has its own
+        rate. Any other agent of a Claude family borrows the pooled rate of the family's measured agents, if it has
+        any, with each one's cells for the model it credits put under the agent's own id, so that an older model
+        is priced as itself; cells of a helper model keep their name. Failing that, the pooled rate of every measured
+        agent, as measured."""
+        if self._scale is None:
+            return None
+        if agent in self._received:
+            return self._per_line([agent])
+        read = model_of_agent(agent)
+        if read is not None:
+            family = [other for other in self._received if (model_of_agent(other) or (None,))[0] == read[0]]
+            if family:
+                return self._per_line(family, id_of_agent(agent))
+        return self._per_line(list(self._received))
+
+    def _per_line(self, agents, relabel=None):
+        """What `agents` were given, over the lines they changed, times the scale. With `relabel`, an id, each agent's
+        cells for the model it credits are put under that id, at their own effort."""
+        pool = {}
+        for agent in agents:
+            given = self._received[agent]
+            for cell in sorted(given):
+                into = (relabel, cell[1]) if relabel is not None and credits(agent, cell[0]) else cell
+                add(pool, {into: given[cell]})
+        rate = {}
+        add(rate, pool, self._scale / sum(self._lines[agent] for agent in agents))
+        return rate
+
+
+def profiles(key, entries, commits, shares):
+    """The rates of archive reader `key`'s agents, from `measured`'s `shares` for its `entries` ({date: record}) and
+    the history's `commits`. A rate is built from the "t" and "m" shares of the commits `key`'s agents made on a
+    measured day (a date of `entries`) and changed lines in, whatever day a share's tokens were spent on.
+
+    Tokens that landed anywhere else (a merge, a commit with no trailer or another reader's, a commit of a day nobody
+    measured or one without lines) and a day's tokens that landed nowhere were still spent on the work: planning and
+    review are part of what the lines cost. So every rate is scaled by one factor, all of `key`'s measured tokens over
+    the ones those commits were given, and the measured days' commits estimated at their own rates would give back
+    every measured token. With nothing given to those commits there is no rate."""
+    made = sorted((c for c in commits if c["source"] == key and c["churn"] > 0 and c["day"] in entries),
+                  key=lambda c: c["index"])
+    agent_of = {}
+    received = {}
+    lines = {}
+    for commit in made:
+        agent_of[commit["index"]] = commit["agent"]
+        received.setdefault(commit["agent"], {})
+        lines[commit["agent"]] = lines.get(commit["agent"], 0) + commit["churn"]
+    for share in sorted(shares, key=lambda s: (s.index, s.day, s.kind)):
+        if share.kind in ("t", "m") and share.index in agent_of:
+            add(received[agent_of[share.index]], share.mix)
+    landed = sum(total(mix) for mix in received.values())
+    spent = sum(total(mix_of(entries[date]["models"])) for date in sorted(entries))
+    return Profiles(received, lines, spent / landed if landed > 0 else None)
+
+
+def estimated(key, entries, commits, profiles):
+    """The "e" shares of the days archive reader `key` measured nothing on: each commit its agents made on a day that
+    is not a date of `entries` and changed lines in is given its agent's rate (`profiles.of`) times those lines, dated
+    with its own day. A commit whose agent has no rate gets none. In order of day, then commit index."""
+    shares = []
+    for commit in sorted((c for c in commits if c["source"] == key and c["churn"] > 0 and c["day"] not in entries),
+                         key=lambda c: (c["day"], c["index"])):
+        rate = profiles.of(commit["agent"])
+        if rate is None:
+            continue
+        mix = {}
+        add(mix, rate, commit["churn"])
+        if total(mix) > 0:
+            shares.append(Share(commit["index"], "e", commit["day"], mix))
+    return shares
+
+
+def attribute(key, entries, commits):
+    """Every share of archive reader `key`'s tokens: what `measured` gives its `entries`, then the estimates of the
+    days it measured nothing on."""
+    shares = measured(key, entries, commits)
+    return shares + estimated(key, entries, commits, profiles(key, entries, commits, shares))

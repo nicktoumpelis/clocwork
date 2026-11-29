@@ -465,5 +465,211 @@ class TestMeasured(unittest.TestCase):
         self.assertEqual(commits, commits_before)
 
 
+EARLIER = "2026-11-10"
+
+
+def estimates(shares):
+    """Each estimated commit's mix, {index: {cell: input tokens to six places}}. Only input is ever recorded here."""
+    return {s.index: {cell: round(held["input"], 6) for cell, held in s.mix.items()} for s in shares if s.kind == "e"}
+
+
+class TestEstimated(unittest.TestCase):
+    def history(self):
+        """Two measured days and one nobody measured. On the first, Sonnet 5.5 changed 100 lines and was given the
+        1200 Sonnet tokens, Opus 5.5 changed 50 and was given the 900 Opus ones; the 300 of the second day landed on
+        no commit. All 2400 measured over the 2100 that landed is a scale of 8/7."""
+        entries = {DAY: rec([(SONNET, "high", 1200), (OPUS, "high", 900)]),
+                   NEXT_DAY: rec([(SONNET, "high", 300)])}
+        commits = [commit(0, "Claude Sonnet 5.5", 100), commit(1, "Claude Opus 5.5", 50),
+                   commit(2, "Claude Sonnet 5.5", 70, day=EARLIER), commit(3, "Claude Opus 4.8", 35, day=EARLIER),
+                   commit(4, "Claude Haiku 4.5", 21, day=EARLIER), commit(5, "Codex", 40, day=EARLIER, source="codex"),
+                   commit(6, "Claude Sonnet 5.5", 0, day=EARLIER)]
+        return entries, commits
+
+    def estimated(self, entries, commits, key="claude-code"):
+        return estimates(at.attribute(key, entries, commits))
+
+    def test_an_agent_is_estimated_at_its_own_rate(self):
+        # 1200 over 100 lines is 12 a line; 12 x 70 x 8/7.
+        self.assertEqual(self.estimated(*self.history())[2], {(SONNET, "high"): 960})
+
+    def test_an_unmeasured_model_borrows_its_familys_rate_under_its_own_name(self):
+        # Opus 5.5's 900 over 50 lines is 18 a line; 18 x 35 x 8/7, relabelled from claude-opus-5-5.
+        self.assertEqual(self.estimated(*self.history())[3], {("claude-opus-4-8", "high"): 720})
+
+    def test_a_family_never_measured_gets_the_agents_pooled_mix(self):
+        # 2100 over 150 lines is 14 a line, 8 of Sonnet and 6 of Opus; x 21 x 8/7, under the names they were
+        # measured by.
+        self.assertEqual(self.estimated(*self.history())[4], {(SONNET, "high"): 192, (OPUS, "high"): 144})
+
+    def test_other_agents_and_commits_without_lines_get_no_estimate(self):
+        self.assertEqual(sorted(self.estimated(*self.history())), [2, 3, 4])
+
+    def test_an_estimate_is_dated_with_its_commits_day_and_follows_the_measured_shares(self):
+        shares = at.attribute("claude-code", *self.history())
+        self.assertEqual([(s.index, s.kind, s.day) for s in shares],
+                         [(0, "m", DAY), (1, "m", DAY), (2, "e", EARLIER), (3, "e", EARLIER), (4, "e", EARLIER)])
+
+    def test_profiles_give_back_the_measured_total_on_the_measured_commits(self):
+        entries, commits = self.history()
+        p = at.profiles("claude-code", entries, commits, at.measured("claude-code", entries, commits))
+        self.assertAlmostEqual(sum(at.total(p.of(c["agent"])) * c["churn"] for c in commits[:2]), 2400)
+
+    def test_one_agent_alone_is_estimated_at_todays_single_rate(self):
+        # Measured 1800 + 600 = 2400 over the 150 lines changed on measured days is 16 a line; 126 lines nobody
+        # measured are 2016.
+        entries = {DAY: rec([(SONNET, "high", 1800)]), NEXT_DAY: rec([(SONNET, "high", 600)])}
+        commits = [commit(0, "Claude Sonnet 5.5", 100), commit(1, "Claude Sonnet 5.5", 50),
+                   commit(2, "Claude Sonnet 5.5", 126, day=EARLIER)]
+        shares = at.attribute("claude-code", entries, commits)
+        self.assertAlmostEqual(sum(at.total(s.mix) for s in shares if s.kind == "e"), 2016)
+
+    def test_nothing_measured_on_a_day_with_lines_means_no_estimate(self):
+        # The first: the measured day has no commit at all. The second: its one commit with lines is given nothing,
+        # because the day's tokens are all tied to a merge.
+        cases = {
+            "no commit": ({DAY: rec([(SONNET, "high", 500)])},
+                          [commit(0, "Claude Sonnet 5.5", 10, day=EARLIER)]),
+            "all tied to a merge": ({DAY: rec([(SONNET, "high", 500)], {HA: (T, [(SONNET, "high", 500)])})},
+                                    [commit(0, None, 0, hash=HA, source=None), commit(1, "Claude Sonnet 5.5", 30),
+                                     commit(2, "Claude Sonnet 5.5", 10, day=EARLIER)]),
+        }
+        for label, (entries, commits) in cases.items():
+            with self.subTest(label):
+                p = at.profiles("claude-code", entries, commits, at.measured("claude-code", entries, commits))
+                self.assertIsNone(p.of("Claude Sonnet 5.5"))
+                self.assertIsNone(p.of("Claude Opus 4.8"))
+                self.assertEqual(at.estimated("claude-code", entries, commits, p), [])
+
+    def test_a_relabelled_helper_keeps_its_own_name(self):
+        # Opus 5.5 was also given the 150 Haiku tokens, which no commit credits: 18 and 3 a line. In Opus 4.8's borrowed
+        # profile the Opus cells are claude-opus-4-8, at their own effort, and the Haiku cells are still Haiku's.
+        entries = {DAY: rec([(OPUS, "high", 900), (HAIKU, "low", 150)])}
+        commits = [commit(0, "Claude Opus 5.5", 50), commit(1, "Claude Opus 4.8", 10, day=EARLIER)]
+        self.assertEqual(self.estimated(entries, commits)[1], {("claude-opus-4-8", "high"): 180, (HAIKU, "low"): 30})
+
+    def test_an_agent_is_its_exact_name_and_a_context_alias_borrows_from_its_family(self):
+        # Opus 5.5 is given its 900 over 50 lines, 18 a line, and Opus 4.8 its 300 over 50, 6 a line. The 1M Opus 5.5
+        # has no measured commit of its own, so it pools the family, 1200 over 100 lines, every Opus cell under its id.
+        entries = {DAY: rec([(OPUS, "high", 900), ("claude-opus-4-8", "high", 300)])}
+        commits = [commit(0, "Claude Opus 5.5", 50), commit(1, "Claude Opus 4.8", 50),
+                   commit(2, "Claude Opus 5.5 (1M)", 10, day=EARLIER), commit(3, "Claude Opus 5.5", 10, day=EARLIER)]
+        found = self.estimated(entries, commits)
+        self.assertEqual(found[2], {(OPUS, "high"): 120})
+        self.assertEqual(found[3], {(OPUS, "high"): 180})
+
+    def test_an_agent_that_names_no_model_gets_the_agents_pooled_mix(self):
+        # No family to borrow from: the pool of every measured agent, 14 a line x 21 x 8/7, as in the history.
+        entries, commits = self.history()
+        found = self.estimated(entries, commits + [commit(7, "Claude (unknown version)", 21, day=EARLIER)])
+        self.assertEqual(found[7], {(SONNET, "high"): 192, (OPUS, "high"): 144})
+
+    def test_tokens_that_landed_elsewhere_count_in_the_scale_and_not_in_a_rate(self):
+        # Of the day's 2400 Sonnet tokens, 300 each are tied to a merge, to a Sonnet commit made on a day nobody
+        # measured, to a Codex commit and to an Opus commit that changed no lines; the 1200 left go to the one Sonnet
+        # commit of the day, 12 a line, and the 600 Opus tokens to the Opus commit with lines. 3000 over the 1800
+        # given to the commits that changed lines on the day is 5/3: 20 a line. The commit on the unmeasured day keeps
+        # its tie and is estimated as well.
+        ties = {HA: (T, [(SONNET, "high", 300)]), HB: (T + 1, [(SONNET, "high", 300)]),
+                "c" * 40: (T + 2, [(SONNET, "high", 300)]), "d" * 40: (T + 3, [(SONNET, "high", 300)])}
+        entries = {DAY: rec([(SONNET, "high", 2400), (OPUS, "high", 600)], ties)}
+        commits = [commit(0, "Claude Sonnet 5.5", 100), commit(1, None, 0, hash=HA, source=None),
+                   commit(2, "Claude Sonnet 5.5", 10, day=EARLIER, hash=HB),
+                   commit(3, "Claude Sonnet 5.5", 20, day=EARLIER),
+                   commit(4, "Codex", 40, hash="c" * 40, source="codex"),
+                   commit(5, "Claude Opus 5.5", 0, hash="d" * 40), commit(6, "Claude Opus 5.5", 50)]
+        shares = at.attribute("claude-code", entries, commits)
+        self.assertEqual(estimates(shares), {2: {(SONNET, "high"): 200}, 3: {(SONNET, "high"): 400}})
+        self.assertEqual(got(shares, 2, "t"), 300)
+
+    def test_a_rate_is_built_from_the_tied_and_measured_shares_only(self):
+        # An estimate handed in with the measured shares, on a measured day's commit, is no part of a rate:
+        # 1200 over 100 lines, times 8/7, as in the history.
+        entries, commits = self.history()
+        shares = at.measured("claude-code", entries, commits)
+        stray = at.Share(0, "e", DAY, at.mix_of({SONNET: {"high": counts(1000)}}))
+        for given in (shares, [stray] + shares):
+            with self.subTest(given=len(given)):
+                p = at.profiles("claude-code", entries, commits, given)
+                self.assertAlmostEqual(at.total(p.of("Claude Sonnet 5.5")) * 7, 96)
+
+    def test_an_agent_measured_and_given_nothing_is_estimated_at_nothing(self):
+        # Sonnet 5.5 changed lines on the measured day, but every token there was Opus and went to the Opus commit.
+        # Sonnet's own rate is no tokens, so its commit on the unmeasured day gets no share; it does not borrow.
+        entries = {DAY: rec([(OPUS, "high", 900)])}
+        commits = [commit(0, "Claude Sonnet 5.5", 100), commit(1, "Claude Opus 5.5", 50),
+                   commit(2, "Claude Sonnet 5.5", 10, day=EARLIER), commit(3, "Claude Opus 5.5", 10, day=EARLIER)]
+        shares = at.attribute("claude-code", entries, commits)
+        self.assertEqual(estimates(shares), {3: {(OPUS, "high"): 180}})
+
+    def relabelled(self):
+        """Fractions whose sums come out differently to the last bit in another order, when an agent borrows from
+        its family: Opus 5.5 is given three spellings of its model at one effort (0.1, 0.2 and 0.3), which all become
+        one cell under Opus 4.8's id, and two days of 0.2 and 0.1 landed nowhere."""
+        spellings = [(OPUS, "high", 0.1), ("claude-opus-5-5[1m]", "high", 0.2),
+                     ("us.anthropic.claude-opus-5-5-v1:0", "high", 0.3)]
+        entries = {DAY: rec(spellings, {HA: (T, spellings)}), NEXT_DAY: rec([(OPUS, "high", 0.2)]),
+                   "2026-11-22": rec([(OPUS, "high", 0.1)])}
+        commits = [commit(0, "Claude Opus 5.5", 10, hash=HA, at=T), commit(1, "Claude Opus 4.8", 7, day=EARLIER)]
+        return entries, commits
+
+    def test_a_borrowed_rate_pools_every_spelling_of_the_lenders_model(self):
+        # 0.9 measured over 10 lines is 0.09 a line, all of it under claude-opus-4-8.
+        found = self.estimated(*self.relabelled())
+        self.assertEqual(list(found), [1])
+        self.assertEqual(list(found[1]), [("claude-opus-4-8", "high")])
+        self.assertAlmostEqual(found[1][("claude-opus-4-8", "high")], 0.63)
+
+    def fractions(self):
+        """Fractions whose sums come out differently to the last bit in another order: three ties to one commit, the
+        first of three cells (0.1, 0.2 and 0.3 at three efforts) and the others of 0.2 and 0.3 in the first of those
+        cells, and 0.7 that landed nowhere. Two commits nobody measured, whose order by index is not their order by
+        day."""
+        three = [(SONNET, "high", 0.1), (SONNET, "low", 0.2), (SONNET, "xhigh", 0.3)]
+        entries = {DAY: rec(three, {HA: (T, three)}),
+                   NEXT_DAY: rec([(SONNET, "high", 0.2)], {HA: (T, [(SONNET, "high", 0.2)])}),
+                   "2026-11-22": rec([(SONNET, "high", 0.3)], {HA: (T, [(SONNET, "high", 0.3)])}),
+                   "2026-11-23": rec([(SONNET, "high", 0.7)])}
+        commits = [commit(0, "Claude Sonnet 5.5", 10, hash=HA, at=T),
+                   commit(1, "Claude Sonnet 5.5", 7, day="2026-11-12"), commit(2, "Claude Sonnet 5.5", 3, day=EARLIER)]
+        return entries, commits
+
+    def test_estimates_come_in_day_then_commit_order(self):
+        entries, commits = self.fractions()
+        shares = at.attribute("claude-code", entries, commits)
+        self.assertEqual([(s.index, s.kind, s.day) for s in shares if s.kind == "e"],
+                         [(2, "e", EARLIER), (1, "e", "2026-11-12")])
+        # 1.8 measured over the 10 lines changed on measured days is 0.18 a line.
+        self.assertAlmostEqual(got(shares, 1, "e"), 1.26)
+        self.assertAlmostEqual(got(shares, 2, "e"), 0.54)
+
+    def test_the_very_same_estimates_whatever_order_anything_comes_in(self):
+        for label, (entries, commits) in (("history", self.history()), ("fractions", self.fractions()),
+                                          ("relabelled", self.relabelled())):
+            with self.subTest(label):
+                shares = at.measured("claude-code", entries, commits)
+                expected = as_table(at.estimated("claude-code", entries, commits,
+                                                 at.profiles("claude-code", entries, commits, shares)))
+                self.assertTrue(expected)
+                for e, c in itertools.product((entries, backwards(entries)), (commits, commits[::-1])):
+                    made = at.measured("claude-code", e, c)
+                    # The shares as made, in the opposite order, and each with its cells in the opposite order.
+                    for s in (made, made[::-1], [s._replace(mix=backwards(s.mix)) for s in made]):
+                        p = at.profiles("claude-code", e, c, s)
+                        self.assertEqual(as_table(at.estimated("claude-code", e, c, p)), expected)
+                        self.assertEqual(as_table(at.estimated("claude-code", e, c[::-1], p)), expected)
+
+    def test_estimating_leaves_its_arguments_alone(self):
+        entries, commits = self.history()
+        shares = at.measured("claude-code", entries, commits)
+        before = copy.deepcopy((entries, commits, shares))
+        p = at.profiles("claude-code", entries, commits, shares)
+        at.estimated("claude-code", entries, commits, p)
+        at.attribute("claude-code", entries, commits)
+        self.assertEqual((entries, commits, shares), before)
+        p.of("Claude Sonnet 5.5")[(SONNET, "high")]["input"] = 0
+        self.assertEqual(estimates(at.estimated("claude-code", entries, commits, p))[2], {(SONNET, "high"): 960})
+
+
 if __name__ == "__main__":
     unittest.main()
