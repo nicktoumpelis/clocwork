@@ -78,11 +78,17 @@ All notable changes to clocwork are recorded here. The format follows
   giving the same name in their trailer were given on the measured days,
   where every commit of an agent was estimated at the agent's one rate. A
   name whose commits were given none there borrows the rate of the commits
-  there that name a model of its family, when those were given any, with
-  the tokens of the model each names under its own model, and failing that
-  takes the rate across all the agent's commits; one factor per agent keeps
-  that rate at its measured tokens over the lines its commits changed on the
-  measured days. Each estimated commit is priced model by model at the list
+  there that name a model of its family, when those were given any, with the
+  tokens of the model each names under its own model, and failing that takes
+  the rate across all the agent's commits; one factor per agent keeps that
+  rate at its measured tokens over the lines its commits changed on the
+  measured days. A name's own rate counts in proportion to the lines its
+  commits changed there: it is blended with its family's rate, or the rate
+  across all the agent's commits, as if that had been measured over 1,000
+  lines more, or a hundredth of all the agent's measured lines if that is
+  more, so below about that many lines it leans mostly on the wider rate. A
+  family's rate is blended with the rate across all the agent's commits the
+  same way. Each estimated commit is priced model by model at the list
   prices in force on its own day, and the lifetime cost is the measured cost
   plus what the priced estimates cost, where it was the measured cost scaled
   up by the estimated tokens. The measured cost does not change. The run
@@ -92,15 +98,17 @@ All notable changes to clocwork are recorded here. The format follows
 - For an existing workspace, the estimate and the lifetime cost can move
   either way. An older model whose commits were given no tokens on the
   measured days is estimated at the rate of the commits there that name a
-  model of its family, when those were given any, rather than at the
-  measured window's rate, and its main tokens are priced at its own list
-  prices, a sub-agent's helper models keeping theirs; otherwise it is
-  estimated at the rate across all the agent's commits and priced at the
-  measured mix, as before. Opus 4 and 4.1 list at three times the price of
-  Opus 4.5 to 5, for one. Estimated tokens of a model the price table does
-  not know, which is every Claude 3 model today, are left out of the
-  lifetime cost and counted as `unpriced_estimated_tokens`, where before
-  every estimate was priced at the measured mix.
+  model of its family, when those were given any, blended with the measured
+  window's rate, which counts the more the fewer lines those changed, rather
+  than at the measured window's rate alone, and the main tokens of that
+  family rate are priced at its own list prices, a sub-agent's helper models
+  keeping theirs; otherwise it is estimated at the rate across all the
+  agent's commits and priced at the measured mix, as before. Opus 4 and 4.1
+  list at three times the price of Opus 4.5 to 5, for one. Estimated tokens
+  of a model the price table does not know, which is every Claude 3 model
+  today, are left out of the lifetime cost and counted as
+  `unpriced_estimated_tokens`, where before every estimate was priced at the
+  measured mix.
 
 - Cache writes are priced by how long the cache keeps them: on a Claude
   model, 1.25 times the input price for five minutes and 2 times for one

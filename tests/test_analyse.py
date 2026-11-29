@@ -11,6 +11,7 @@ from unittest import mock
 
 from clocwork import __version__
 from clocwork import analyse as an
+from clocwork import attribution as at
 from clocwork import classify as cf
 from clocwork import cloc as cl
 from clocwork import config as cfg
@@ -551,6 +552,8 @@ RESULTS_A = [commit_result(0, DAY, "Claude Sonnet 5.5", 10, HASH_A), commit_resu
              commit_result(2, DAY, "Claude Opus 5.5 (1M)", 60)]
 
 
+# These tests pin the rate arithmetic without the small-sample blend; TestSmallSampleSummary runs it at its defaults.
+@mock.patch.multiple(at, SMALL_SAMPLE_LINES=0, SMALL_SAMPLE_SHARE=0)
 class TestTokenSummary(unittest.TestCase):
     """The estimator works on plain dicts, so it needs no git fixture."""
 
@@ -712,6 +715,33 @@ class TestTokenSummary(unittest.TestCase):
         self.assertAlmostEqual(t["cost_usd"], 0.002)
         self.assertAlmostEqual(t["lifetime_cost_usd"], t["cost_usd"])
         self.assertEqual(t["unpriced_tokens"], 0)
+
+
+class TestSmallSampleSummary(unittest.TestCase):
+    """The summary at the blend's defaults."""
+
+    def test_a_name_measured_over_two_lines_estimates_near_the_pooled_figure_and_moves_no_measured_one(self):
+        # On the measured day 1,000 Sonnet 5.5 lines were given 10,000,000 tokens and a 2-line Opus 4.6 commit
+        # 3,000,000; 100 Opus 4.6 commits of 300 lines on a day nobody measured. The prior is 1,000 lines. The pool
+        # is 13,000,000/1,002 a line; Opus 4.6's family (itself) blends its 1,500,000 a line 2/1,002 with it, and its
+        # own rate blends 1,500,000 a line 2/1,002 with that family rate: 18,904.36 a line, 567,130,765 for the
+        # 30,000 lines (the attribution's tests give the arithmetic). Its own 1,500,000 a line would give
+        # 45,000,000,000, and the pool 389,221,557.
+        archive = claude_archive({DAY: ([(SONNET, "high", 10_000_000), ("claude-opus-4-6", "high", 3_000_000)], {})})
+        results = [commit_result(0, DAY, "Claude Sonnet 5.5", 1000), commit_result(1, DAY, "Claude Opus 4.6", 2)]
+        results += [commit_result(2 + i, EARLIER, "Claude Opus 4.6", 300) for i in range(100)]
+        blended = an.token_summary(archive, results)
+        with mock.patch.multiple(at, SMALL_SAMPLE_LINES=0, SMALL_SAMPLE_SHARE=0):
+            unblended = an.token_summary(archive, results)
+        self.assertEqual((blended["estimated_total"], unblended["estimated_total"]), (567_130_765, 45_000_000_000))
+        # The measured figures are the blend's own: 13,000,000 over 1,002 lines, $20 of Sonnet and $15 of Opus 4.6.
+        self.assertEqual(blended["sources"][0]["ratio"], 13_000_000 / 1002)
+        self.assertEqual(blended["measured_total"], 13_000_000)
+        self.assertAlmostEqual(blended["cost_usd"], 35.0)
+        for key in ("measured_total", "measured_days", "cost_usd", "ratio", "cache_read_share", "output_per_line"):
+            with self.subTest(key):
+                self.assertEqual(blended[key], unblended[key])
+        self.assertEqual([s["ratio"] for s in blended["sources"]], [s["ratio"] for s in unblended["sources"]])
 
 
 class TestEnergyEstimate(unittest.TestCase):
@@ -980,6 +1010,8 @@ def history_rows(scale=1):
             ("claude-code", NEXT_DAY, SONNET, "high", {"input": 300 * scale}, 1)]
 
 
+# These tests pin the rate arithmetic without the small-sample blend; TestSmallSampleSummary runs it at its defaults.
+@mock.patch.multiple(at, SMALL_SAMPLE_LINES=0, SMALL_SAMPLE_SHARE=0)
 class TestByModel(unittest.TestCase):
     """The rows of the table of tokens by agent, model and effort: measured, of which the effort is estimated, and
     estimated for the days nobody measured; the turns that counted them, and what they cost."""
@@ -1543,6 +1575,8 @@ class TestCostEstimate(unittest.TestCase):
         self.assertIsNone(an.counts_cost("claude-mystery-9", cell, "2026-08-06", 0.0))
 
 
+# These tests pin the rate arithmetic without the small-sample blend; TestSmallSampleSummary runs it at its defaults.
+@mock.patch.multiple(at, SMALL_SAMPLE_LINES=0, SMALL_SAMPLE_SHARE=0)
 class TestPerSource(unittest.TestCase):
     """Each source's tokens belong to its own agents' commits and nobody else's."""
 

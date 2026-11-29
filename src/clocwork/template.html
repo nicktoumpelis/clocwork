@@ -2109,7 +2109,8 @@ function resetMainZoom() {
         if (s.ratio && perAgent) {
             return text + 'Its earlier days are estimated commit by commit, each at the tokens per line changed that the commits ' +
                 'giving the same name in their trailer were given on its measured days, or, for a name given none there, at the ' +
-                'rate of its model family, else at the rate across all its commits. Every rate is scaled so that the rate across ' +
+                'rate of its model family, else at the rate across all its commits; a rate measured over few lines leans on ' +
+                'the wider one. Every rate is scaled so that the rate across ' +
                 'all its commits is its measured tokens over the lines they changed on those days: ' + fmt(Math.round(s.ratio)) +
                 ' tokens per line changed. Each is calibrated only on the measured window, so months on other models or context ' +
                 'sizes can be over- or understated. ';

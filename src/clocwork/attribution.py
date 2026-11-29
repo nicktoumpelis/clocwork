@@ -33,6 +33,14 @@ from clocwork import agents, tokens
 
 KEYS = tokens.COUNTERS + tokens.WRITES
 
+# A rate measured over a few lines says little: one short commit given a long session's tokens would set the rate of
+# every older commit of its name. So a name's own rate, and a family's, is blended with its parent's as if the
+# parent had been measured over this many more lines: SMALL_SAMPLE_LINES, or SMALL_SAMPLE_SHARE of the lines all the
+# reader's measured commits changed when that is more. A rate measured over many more lines than that is nearly its
+# own, and one measured over far fewer nearly its parent's. Both figures are a judgement, not a measurement.
+SMALL_SAMPLE_LINES = 1000
+SMALL_SAMPLE_SHARE = 0.01
+
 # The tokens a commit is given, and the day they were spent on: "t" is what the archive ties to the commit, "m" is
 # the commit's part of what a measured day's record holds beyond its ties, and "e" is an estimate for a day nobody
 # measured, dated with the commit's own day.
@@ -228,8 +236,9 @@ class Profiles:
 
     `received` holds, for each agent with a commit that changed lines on a measured day (in order of its first such
     commit), the mix its commits were given there, and `lines` the lines they changed; `scale` is the factor that
-    makes those rates give back all the reader measured. `whole`, given when those commits were given nothing at
-    all, is everything the reader measured: the pooled rate is then that over the lines they changed."""
+    makes those rates give back all the reader measured, which they do only when no rate is blended with its
+    parent's (`of`). `whole`, given when those commits were given nothing at all, is everything the reader
+    measured: the pooled rate is then that over the lines they changed."""
 
     def __init__(self, received, lines, scale, whole=None):
         self._received = received
@@ -238,34 +247,46 @@ class Profiles:
         self._whole = whole
 
     def of(self, agent):
-        """The mix per line `agent` is estimated at, as a new mix. An agent whose own commits on measured days, under
-        its exact name, were given tokens has its own rate. Otherwise an agent of a Claude family borrows the pooled
-        rate of the family's measured agents (itself among them, if it changed lines there), when they were given
-        tokens, with each one's cells for the model it credits put under the agent's own id, so that an older model
-        is priced as itself; cells of a helper model keep their name. Failing that, the pooled rate of every measured
-        agent, as measured. A level that holds no tokens is no rate: an agent whose trailer names one model on days
-        the archive holds only another was given nothing there, but its lines did not cost nothing. When no measured
-        agent was given anything, no own or family level holds tokens, and every agent takes the pooled rate of the
-        whole measured mix, under the model ids the archive recorded."""
+        """The mix per line `agent` is estimated at, as a new mix. It is built from three levels, each a parent of the
+        next. The pool is the pooled rate of every measured agent, as measured. An agent of a Claude family has a
+        family level: the pooled rate of the family's measured agents (itself among them, if it changed lines
+        there), with each one's cells for the model it credits put under the agent's own id, so that the main
+        tokens of an older model are priced as that model; cells of a helper model keep their name. And an agent
+        has its own level: the rate its own commits on measured days, under its exact name, were given.
+
+        The family level is blended with the pool, and the own level with the family level where there is one,
+        else with the pool (`_blend`), as if the parent had been measured over SMALL_SAMPLE_LINES more lines, or
+        SMALL_SAMPLE_SHARE of every measured agent's lines when that is more: a level measured over few lines leans
+        on its parent. The pool is not blended: it stays the reader's measured tokens over its agents' lines. A level
+        that holds no tokens is skipped, and its parent is used as it is: an agent whose trailer names one model on
+        days the archive holds only another was given nothing there, but its lines did not cost nothing. When no
+        measured agent was given anything, no own or family level holds tokens, and every agent takes the pooled
+        rate of the whole measured mix, under the model ids the archive recorded."""
         if self._scale is None:
             return None
-        if self._holds([agent]):
-            return self._per_line([agent])
+        prior = max(SMALL_SAMPLE_LINES, SMALL_SAMPLE_SHARE * self._lines_of(list(self._received)))
+        if self._whole is not None:
+            rate = {}
+            add(rate, self._whole, 1 / self._lines_of(list(self._received)))
+        else:
+            rate = self._per_line(list(self._received))
         read = model_of_agent(agent)
         if read is not None:
             family = [other for other in self._received if (model_of_agent(other) or (None,))[0] == read[0]]
             if self._holds(family):
-                return self._per_line(family, id_of_agent(agent))
-        if self._whole is not None:
-            rate = {}
-            add(rate, self._whole, 1 / sum(self._lines[agent] for agent in self._received))
-            return rate
-        return self._per_line(list(self._received))
+                rate = _blend(self._per_line(family, id_of_agent(agent)), self._lines_of(family), rate, prior)
+        if self._holds([agent]):
+            rate = _blend(self._per_line([agent]), self._lines[agent], rate, prior)
+        return rate
 
     def _holds(self, agents):
         """Whether `agents`, all of them measured, were given any tokens between them."""
         return all(agent in self._received for agent in agents) and \
             sum(total(self._received[agent]) for agent in agents) > 0
+
+    def _lines_of(self, names):
+        """The lines the commits of `names` changed on measured days."""
+        return sum(self._lines[name] for name in names)
 
     def _per_line(self, agents, relabel=None):
         """What `agents` were given, over the lines they changed, times the scale. With `relabel`, an id, each agent's
@@ -277,8 +298,19 @@ class Profiles:
                 into = (relabel, cell[1]) if relabel is not None and credits(agent, cell[0]) else cell
                 add(pool, {into: given[cell]})
         rate = {}
-        add(rate, pool, self._scale / sum(self._lines[agent] for agent in agents))
+        add(rate, pool, self._scale / self._lines_of(agents))
         return rate
+
+
+def _blend(rate, lines, parent, prior):
+    """`rate`, measured over `lines`, blended with its `parent` rate as if that had been measured over `prior` lines
+    more, as a new mix: each cell is (rate x lines + parent x prior) / (lines + prior). With no prior it is `rate`."""
+    if not prior:
+        return rate
+    blended = {}
+    add(blended, rate, lines / (lines + prior))
+    add(blended, parent, prior / (lines + prior))
+    return blended
 
 
 def profiles(key, entries, commits, shares):
@@ -292,9 +324,11 @@ def profiles(key, entries, commits, shares):
     the ones those commits were given. The pooled rate is then the measured tokens over the lines those commits
     changed, and the measured days' commits estimated at their agents' rates give back every measured token whenever
     every measured agent was given some; an agent given none borrows a rate (see `Profiles.of`), and then they give
-    back more. When those commits were given nothing at all (every token was tied to a merge or to a commit with no
-    trailer, say), the pooled rate is everything `key` measured, summed over its days in date order, over the lines
-    they changed: the reader's tokens per line. With no such commit there is no rate."""
+    back more. That holds only when no rate is blended with its parent's (`Profiles.of`), and at the default
+    SMALL_SAMPLE_LINES every own and family rate is. When those commits were given nothing at all (every token was
+    tied to a merge or to a commit with no trailer, say), the pooled rate is everything `key` measured, summed over
+    its days in date order, over the lines they changed: the reader's tokens per line. With no such commit there is
+    no rate."""
     made = sorted((c for c in commits if c["source"] == key and c["churn"] > 0 and c["day"] in entries),
                   key=lambda c: c["index"])
     agent_of = {}

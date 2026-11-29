@@ -269,7 +269,8 @@ section('the note says how the estimate and the cost were made');
   if (!real) check(T.method >= 3 && rated.length > 0, 'sanity: the fixture\u2019s block was made under method 3, with a rate (' + rated.length + ')');
   const perAgent = s => 'Its earlier days are estimated commit by commit, each at the tokens per line changed that the commits ' +
     'giving the same name in their trailer were given on its measured days, or, for a name given none there, at the rate of ' +
-    'its model family, else at the rate across all its commits. Every rate is scaled so that the rate across all its commits ' +
+    'its model family, else at the rate across all its commits; a rate measured over few lines leans on the wider one. ' +
+    'Every rate is scaled so that the rate across all its commits ' +
     'is its measured tokens over the lines they changed on those days: ' + int.format(Math.round(s.ratio)) + ' tokens per line changed. ';
   const oneRate = s => 'Its earlier days are estimated at ' + int.format(Math.round(s.ratio)) +
     ' tokens per line changed in commits credited to ' + s.label + ', calibrated only on its measured window';
