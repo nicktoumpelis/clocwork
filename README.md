@@ -217,8 +217,8 @@ the comments out of one file, still applies: when that runs out `cloc` counts
 the file's code as comment: its net lines stay right, though the lines it
 shows as added and removed can be as much as the whole file. Without the limit
 a diff takes as long as it takes: a very long file of repeated lines, a lock
-file for one, can take minutes where `cloc` used to give up after ten seconds
-and drop that file's changes. A commit that changes more than 1,000 files is
+file for one, can take minutes where `cloc` used to cut a pass off after ten
+seconds and count the file wrong. A commit that changes more than 1,000 files is
 measured in runs of at most 1,000, with both names of a renamed file in the
 same run: `cloc` joins its archives of the changed files with `tar -A`, which
 the `tar` of macOS does not have, so there it leaves out the files past the
