@@ -253,12 +253,12 @@ def count_gap(lines, net):
 
 
 # How much unexplained drift is no warning: one line, or this share of a
-# language's lines at the revision when that is more. cloc's diff counts a
-# line that holds both code and a comment in both of its passes, so its net
-# for a commit can be a line off where such lines change (seen on one commit
-# of a large history, where a file's diff rows summed to more lines than the
-# file holds); a real miscount, a pass that timed out or files left out, is
-# hundreds of lines. The share is a judgement.
+# language's lines at the revision when that is more. cloc's diff can be a
+# line off for a commit: seen on one commit of a large history, where a
+# file's diff rows summed to more lines than the file holds, as a line
+# holding both code and a comment counted in both passes would. A real
+# miscount, a pass that timed out or files left out, is hundreds of lines.
+# The share is a judgement.
 DRIFT_NOISE = 1 / 1000
 
 

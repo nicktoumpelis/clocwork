@@ -214,17 +214,19 @@ each pass over a pair of files ten seconds, and when one runs out it reports a
 wrong count, as much as all the code and comments of the new file as added,
 and, run quietly as clocwork runs it, says nothing. Its other limit, on taking
 the comments out of one file, still applies: when that runs out `cloc` counts
-the file's code as comment, and the totals stay right. Without the limit a
-diff takes as long as it takes: a very long file of repeated lines, a lock
-file for one, can take minutes where `cloc` used to give up with a wrong
-count. A commit that changes more than 1,000 files is measured in runs of at
-most 1,000, with both names of a renamed file in the same run: `cloc` joins
-its archives of the changed files with `tar -A`, which the `tar` of macOS does
-not have, so there it leaves out the files past the first 1,000 on either
-side, before or after. Such a commit stays in one run when one of its file
-names cannot be listed for `cloc`: a name outside printable ASCII, or with a
-quote or a backslash, among others. Its row is then cached as `cloc` gave it,
-and on macOS the warning below is what shows the files it lost.
+the file's code as comment: its net lines stay right, though the lines it
+shows as added and removed can be as much as the whole file. Without the limit
+a diff takes as long as it takes: a very long file of repeated lines, a lock
+file for one, can take minutes where `cloc` used to give up after ten seconds
+and drop that file's changes. A commit that changes more than 1,000 files is
+measured in runs of at most 1,000, with both names of a renamed file in the
+same run: `cloc` joins its archives of the changed files with `tar -A`, which
+the `tar` of macOS does not have, so there it leaves out the files past the
+first 1,000 on either side, before or after. Such a commit stays in one run
+when one of its file names cannot be listed for `cloc`: a name outside
+printable ASCII, or with a quote or a backslash, among others. Its row is then
+cached as `cloc` gave it, and on macOS the warning below shows the files it
+lost when they come to more than its tolerance.
 
 A cache written before these two rules is checked on the next run rather than
 discarded. A row is kept when its commit changes no more than 1,000 files and
@@ -246,8 +248,9 @@ types alone, a line counted as a comment in one place and as code in the
 other, is shown and never warned of, because git does not tell the types
 apart. Files in no known language, `Other`, are not held against git either,
 which counts every such file where `cloc` counts only those it knows by their
-content: any drift of theirs is warned of, in a line of its own that says so,
-and the table shows `n/a` for the part unexplained.
+content: drift of theirs beyond the same tolerance is warned of with nothing
+taken out for merges, in a line of its own that says so, and the table shows
+`n/a` for the part unexplained.
 
 ## Configuration
 

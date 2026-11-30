@@ -21,10 +21,10 @@ All notable changes to clocwork are recorded here. The format follows
   where `cloc`'s count differs from git's in the languages warned of. Drift
   between line types alone is in the table and is no warning. Files in no
   known language (`Other`) are not held against git's count, which covers
-  files `cloc` does not count: their drift is warned of as before, in a line
-  of its own, and the column shows `n/a`. The summary of
-  `full_commit_data.json` carries `expected_drift`, the lines per language
-  that merges account for.
+  files `cloc` does not count: their drift beyond the same tolerance is warned
+  of with nothing taken out for merges, in a line of its own, and the column
+  shows `n/a`. The summary of `full_commit_data.json` carries
+  `expected_drift`, the lines per language that merges account for.
 
 ### Fixed
 
@@ -33,10 +33,11 @@ All notable changes to clocwork are recorded here. The format follows
   much as all the code and comments of the new file as added, with no error
   that clocwork, which runs it quietly, could see. It is now run with no limit
   on a diff pass, so a diff of a very long file of repeated lines, such as a
-  lock file, can take minutes where it used to end in ten seconds with a wrong
-  count. Its separate limit on taking the comments out of one file still
-  applies; when that runs out, a file's code is counted as comment and the
-  totals stay right.
+  lock file, can take minutes where it used to end after ten seconds with that
+  file's changes dropped. Its separate limit on taking the comments out of one
+  file still applies; when that runs out, a file's code is counted as comment:
+  its net lines stay right, though its added and removed lines can be as much
+  as the whole file.
 
 - On macOS, a commit with more than 1,000 changed files on one side, before or
   after, lost those past the first 1,000: `cloc` joins its archives of the

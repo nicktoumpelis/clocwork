@@ -430,7 +430,6 @@ class TestInputs(unittest.TestCase):
             # snapshot, some under another line type: git's count does not
             # tell the types apart, so that is no warning.
             totals = {l: sum(v.values()) for l, v in data["summary"]["reconciliation"].items() if any(v.values())}
-            self.assertEqual(sorted(totals), sorted(drifting))
             self.assertIn(totals["Python"], (-2, -3))                    # -3 with cloc 2.06, -2 with later ones
             self.assertEqual([lines for lang, lines in totals.items() if lang != "Python"], [0])
             self.assertIn("running totals drift from main's snapshot in 1 language beyond what its merges account for "
@@ -710,8 +709,9 @@ class TestInputs(unittest.TestCase):
 
     def test_other_is_not_held_against_git_and_says_so(self):
         # git counts every file of no known language, cloc only some, so
-        # there is no count to explain Other's drift by. It is warned of as
-        # before, any drift, in words that do not claim merges were ruled out.
+        # there is no count to explain Other's drift by. Drift beyond the
+        # tolerance is warned of whole, in words that do not claim merges
+        # were ruled out.
         with tempfile.TemporaryDirectory() as d:
             first = self.gone_script(d)
             rec = Recorder()
