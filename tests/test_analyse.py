@@ -425,16 +425,23 @@ class TestInputs(unittest.TestCase):
             drifting = [l for l, v in data["summary"]["reconciliation"].items() if any(v.values())]
             self.assertTrue(drifting)
             # Drift no merge accounts for is shown by default, not only in -v's table.
-            # Python is two lines short. The page's language has as many
-            # lines as the snapshot, two of them under another line type:
-            # git's count does not tell the types apart, so that is no warning.
-            self.assertEqual({l: sum(v.values()) for l, v in data["summary"]["reconciliation"].items() if any(v.values())},
-                             {"Python": -2, "PHP/Pascal/Fortran/Pawn/BitBake/Assembly": 0})
+            # Python is short of lines. The page's language (cloc's name for
+            # .inc varies with its version) has as many lines as the
+            # snapshot, some under another line type: git's count does not
+            # tell the types apart, so that is no warning.
+            totals = {l: sum(v.values()) for l, v in data["summary"]["reconciliation"].items() if any(v.values())}
+            self.assertEqual(sorted(totals), sorted(drifting))
+            self.assertIn(totals["Python"], (-2, -3))                    # -3 with cloc 2.06, -2 with later ones
+            self.assertEqual([lines for lang, lines in totals.items() if lang != "Python"], [0])
             self.assertIn("running totals drift from main's snapshot in 1 language beyond what its merges account for "
                           "(-v shows the table)", rec.of("warn"))
-            # The commit to look at is the first: git counts the two lines of the
-            # file that became Python there, under the name cloc does not count.
-            self.assertIn(("cloc vs git", f"{data['commits'][0]['hash']} Python -2"), rec.of("detail"))
+            # The commits to look at, the first among them: git counts the
+            # lines of the file that became Python there, under the name cloc
+            # does not count. Between them they hold all of the drift.
+            (named,) = [value for label, value in rec.of("detail") if label == "cloc vs git"]
+            gaps = {short: int(lines) for short, lines in re.findall(r"(\w{7}) Python ([+-]\d+)", named)}
+            self.assertIn(data["commits"][0]["hash"], gaps)
+            self.assertEqual(sum(gaps.values()), totals["Python"])
             # The table's guess: the page's old name takes the table's
             # language for its new name.
             self.assertEqual(data["commits"][0]["lines"],
@@ -664,6 +671,64 @@ class TestInputs(unittest.TestCase):
             title, header, rows = rec.lines
             self.assertEqual({r[0]: r[5] for r in rows}, {"Swift": "+10", "Markdown": "+0"})
 
+    def test_the_five_largest_differences_are_named_and_the_rest_counted(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx._git(d, "init", "-q", "-b", "main")
+            hashes = []
+            for i in range(7):
+                fx._write(d, f"n{i}.md", "one\ntwo\n")
+                fx._git(d, "add", ".")
+                fx._git(d, "commit", "-q", "-m", f"Note {i}", date=f"2025-01-0{i + 1}T10:00:00+00:00")
+                hashes.append(fx._git(d, "rev-parse", "HEAD"))
+            extras = [3, 9, 1, 7, 5, 2, 8]                                   # by commit, in history order
+            real = an.cl.diff_commit
+
+            def differ(repo, parent, this):
+                rows = real(repo, parent, this)
+                i = hashes.index(this)
+                rows["added"][f"n{i}.md"]["code"] += extras[i]
+                return rows
+            rec = Recorder()
+            with mock.patch.object(an.cl, "diff_commit", side_effect=differ):
+                an.analyse(d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"), report=rec)
+            largest = sorted(range(7), key=lambda i: -extras[i])[:5]
+            self.assertEqual([value for label, value in rec.of("detail") if label == "cloc vs git"],
+                             ["; ".join(f"{hashes[i][:7]} Markdown +{extras[i]}" for i in largest) + "; and 2 more"])
+
+    def gone_script(self, d):
+        """A script cloc knows by its first line, added and then removed: at
+        main no name of its kind is left to learn, so its lines are Other."""
+        fx._git(d, "init", "-q", "-b", "main")
+        fx._write(d, "notes.md", "one\n")
+        fx._write(d, "tool", "#!/bin/sh\necho a\necho b\n")
+        fx._git(d, "add", ".")
+        fx._git(d, "commit", "-q", "-m", "A tool", date="2025-01-01T10:00:00+00:00")
+        first = fx._git(d, "rev-parse", "HEAD")
+        fx._git(d, "rm", "-q", "tool")
+        fx._git(d, "commit", "-q", "-m", "Drop it", date="2025-01-02T10:00:00+00:00")
+        return first
+
+    def test_other_is_not_held_against_git_and_says_so(self):
+        # git counts every file of no known language, cloc only some, so
+        # there is no count to explain Other's drift by. It is warned of as
+        # before, any drift, in words that do not claim merges were ruled out.
+        with tempfile.TemporaryDirectory() as d:
+            first = self.gone_script(d)
+            rec = Recorder()
+            data = an.analyse(d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"), report=rec)
+            self.assertEqual(data["commits"][0]["lines"][cf.OTHER], [3, 0, 0, 0, 0, 0])
+            self.assertNotIn(cf.OTHER, data["summary"]["expected_drift"])
+            self.assertEqual(rec.of("warn"), [])
+            self.assertEqual({r[0]: r[5] for r in rec.lines[2]}, {"Markdown": "+0", cf.OTHER: "n/a"})
+            rec = Recorder()
+            with self.miscounting(first, "tool", 3):
+                data = an.analyse(d, os.path.join(d, "o2.json"), os.path.join(d, "c2.json"), os.path.join(d, "t.json"), report=rec)
+            self.assertEqual(data["summary"]["reconciliation"][cf.OTHER], {"code": 3, "comment": 0, "blank": 0})
+            self.assertEqual(rec.of("warn"), ["running totals of files in no known language drift from main's snapshot; "
+                                              "they are not held against git's count (-v shows the table)"])
+            self.assertEqual({r[0]: r[5] for r in rec.lines[2]}, {"Markdown": "+0", cf.OTHER: "n/a"})
+            self.assertFalse([label for label, _ in rec.of("detail") if label == "cloc vs git"])
+
     def test_a_merge_and_a_miscount_together_warn_only_of_the_miscount(self):
         with tempfile.TemporaryDirectory() as d:
             self.make_merge_with_a_line_of_its_own(d)
@@ -761,6 +826,20 @@ class TestInputs(unittest.TestCase):
             self.assertEqual([c["lines"] for c in again["commits"]], [c["lines"] for c in first["commits"]])
             with open(args[2]) as f:
                 self.assertEqual(json.load(f)["version"], 4)
+
+    def test_a_row_of_the_previous_cache_is_checked_as_the_run_reads_it(self):
+        # A rename that changes language: cloc's row has the edit under the
+        # old name, and agrees with git only once the run has put the whole
+        # file under each name's own language.
+        with tempfile.TemporaryDirectory() as d:
+            fx.make_language_change_repo(d)
+            args = (d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"))
+            first = an.analyse(*args, report=ui.Reporter())
+            self.assert_no_drift(first["summary"])
+            self.as_version_3(args[2])
+            rec = Recorder()
+            an.analyse(*args, report=rec)
+            self.assertIn(("cache rows", "3 of the previous format kept, 0 to measure again"), rec.of("detail"))
 
     def test_a_row_of_the_previous_cache_that_git_contradicts_is_measured_again(self):
         with tempfile.TemporaryDirectory() as d:

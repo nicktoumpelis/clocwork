@@ -268,8 +268,10 @@ def build_language_table(repo, rev):
 MAX_DIFF_FILES = 1000
 
 # No limit on a diff pass. cloc gives each of the four passes over a pair of
-# files 10 seconds; one that runs out leaves a wrong row, the whole new file
-# as added when it is the first, and cloc says nothing (seen in 2.12).
+# files 10 seconds; one that runs out leaves a wrong row, all the code and
+# comments of the new file as added when it is the first, and cloc, run with
+# --quiet, says nothing (seen in 2.12). Its other limit, on taking the
+# comments out of one file (--timeout), is left as it is.
 _DIFF = ["--git", "--diff", "--by-file", "--diff-timeout", "0"]
 
 
@@ -285,7 +287,8 @@ def changed_files(repo, parent, commit):
 
 def renamed_pairs(repo, parent, commit):
     """[(old name, new name)] of the files git calls renamed between two
-    trees, by the command cloc itself pairs them with."""
+    trees, by the command cloc pairs them with: cloc runs it on its
+    extracted copies of the changed files, this on the trees themselves."""
     result = subprocess.run(["git", "-C", repo, "--no-pager", "diff", "--name-status", "--diff-filter=ADRM", "-z", parent, commit],
                             capture_output=True, encoding="utf-8", errors="surrogateescape", env=paths.git_env())
     if result.returncode != 0:
@@ -293,7 +296,7 @@ def renamed_pairs(repo, parent, commit):
     fields = result.stdout.split("\0")
     pairs, i = [], 0
     while i < len(fields) and fields[i]:
-        if fields[i][0] in "RC":                     # a status, then two names
+        if fields[i][0] == "R":                      # a status, then two names
             pairs.append((fields[i + 1], fields[i + 2]))
             i += 3
         else:                                        # a status, then one name

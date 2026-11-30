@@ -156,8 +156,9 @@ def parse_log(repo, branch, agents=DEFAULT_AGENTS):
 
     The numstat is git's own count of the commit's lines, file by file: a
     rename is a removal and an addition, as cloc's rows have it once a
-    language changes, a name is as it is in the tree, not quoted, and a
-    root commit is counted whatever the user's `log.showRoot` says. `files`
+    language changes, a name outside ASCII is as it is in the tree, not
+    quoted (one with a quote, a backslash or a control character still is),
+    and a root commit is counted whatever the user's `log.showRoot` says. `files`
     is how many files the commit changes, those with no lines to count too."""
     raw = git(repo, "-c", "core.quotePath=false", "-c", "log.showRoot=true", "log", branch, "--reverse", "--no-renames",
               "--format=COMMIT_START%n%H%n%P%n%aI%n%s%n%b%nCOMMIT_BODY_END", "--numstat", "--")
@@ -243,8 +244,9 @@ def cloc_net(lines):
 def count_gap(lines, net):
     """{language: cloc's net lines less git's} for one commit, where the
     two differ: `lines` is the commit's matrix and `net` its git_net. They
-    agree on a commit cloc counted right; Other is never compared, since
-    git_net leaves it out."""
+    agree on nearly every commit cloc counted right: its diff can be a line
+    off, and it counts some languages by other rules than git's lines.
+    Other is never compared, since git_net leaves it out."""
     counted = cloc_net(lines)
     gap = {lang: counted.get(lang, 0) - net.get(lang, 0) for lang in set(counted) | set(net) if lang != cf.OTHER}
     return {lang: lines for lang, lines in sorted(gap.items()) if lines}
@@ -253,9 +255,10 @@ def count_gap(lines, net):
 # How much unexplained drift is no warning: one line, or this share of a
 # language's lines at the revision when that is more. cloc's diff counts a
 # line that holds both code and a comment in both of its passes, so its net
-# for a commit can be a line off where such lines change (one commit in
-# 5,000 on a large history); a real miscount, a pass that timed out or files
-# left out, is hundreds of lines. The share is a judgement.
+# for a commit can be a line off where such lines change (seen on one commit
+# of a large history, where a file's diff rows summed to more lines than the
+# file holds); a real miscount, a pass that timed out or files left out, is
+# hundreds of lines. The share is a judgement.
 DRIFT_NOISE = 1 / 1000
 
 
@@ -1342,7 +1345,9 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
             gap = count_gap(r["lines"], nets[r["full_hash"]])
             if gap:
                 gaps.append((r["hash"], gap))
-    unexplained = {lang: sum(reconciliation[lang].values()) - expected_drift.get(lang, 0) for lang in languages}
+    # Other has no expected drift, so none to take from its drift: git counts
+    # every file of no known language, and cloc only those it knows by content.
+    unexplained = {lang: sum(reconciliation[lang].values()) - expected_drift[lang] for lang in expected_drift}
 
     first_appearances = {}
     for r in results:
@@ -1399,10 +1404,18 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
         drift, mapping = reconciliation[lang], mapping_check[lang]
         if any(mapping.values()):
             report.warn(f"mapping mismatch for {lang}: {mapping}")
-        if abs(unexplained[lang]) > max(1, DRIFT_NOISE * sum(snap.values())):
+        beyond = unexplained.get(lang, sum(drift.values()))
+        if abs(beyond) > max(1, DRIFT_NOISE * sum(snap.values())):
             warned.add(lang)
         rows.append((lang, f"{snap['code']:,}", f"{snap['comment']:,}", f"{snap['blank']:,}",
-                     f"{drift['code']:+} / {drift['comment']:+} / {drift['blank']:+}", f"{unexplained[lang]:+,}"))
+                     f"{drift['code']:+} / {drift['comment']:+} / {drift['blank']:+}",
+                     f"{unexplained[lang]:+,}" if lang in unexplained else "n/a"))
+    if cf.OTHER in warned:
+        # Its own words: nothing was taken from its drift, so nothing can be
+        # said of merges.
+        warned.discard(cf.OTHER)
+        report.warn(f"running totals of files in no known language drift from {branch}'s snapshot; "
+                    "they are not held against git's count (-v shows the table)")
     if warned:
         report.warn(f"running totals drift from {branch}'s snapshot in {len(warned)} "
                     f"language{'s' if len(warned) > 1 else ''} beyond what its merges account for (-v shows the table)")
