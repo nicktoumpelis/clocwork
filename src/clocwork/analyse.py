@@ -152,8 +152,14 @@ def is_shallow(repo):
 
 
 def parse_log(repo, branch, agents=DEFAULT_AGENTS):
-    """Return every commit reachable from branch, oldest first, with parents, body, numstat and agent."""
-    raw = git(repo, "log", branch, "--reverse",
+    """Return every commit reachable from branch, oldest first, with parents, body, numstat and agent.
+
+    The numstat is git's own count of the commit's lines, file by file: a
+    rename is a removal and an addition, as cloc's rows have it once a
+    language changes, a name is as it is in the tree, not quoted, and a
+    root commit is counted whatever the user's `log.showRoot` says. `files`
+    is how many files the commit changes, those with no lines to count too."""
+    raw = git(repo, "-c", "core.quotePath=false", "-c", "log.showRoot=true", "log", branch, "--reverse", "--no-renames",
               "--format=COMMIT_START%n%H%n%P%n%aI%n%s%n%b%nCOMMIT_BODY_END", "--numstat", "--")
     commits = []
     current = None
@@ -170,7 +176,7 @@ def parse_log(repo, branch, agents=DEFAULT_AGENTS):
         if line == "COMMIT_START":
             if current is not None:
                 finish(current)
-            current = {"numstat": []}
+            current = {"numstat": [], "files": 0}
             body_lines = []
             in_body = True
             field_idx = 0
@@ -196,12 +202,61 @@ def parse_log(repo, branch, agents=DEFAULT_AGENTS):
             body_lines.append(line)
             continue
         parts = line.split("\t")
-        if len(parts) == 3 and parts[0] != "-" and parts[1] != "-":
-            current["numstat"].append({"additions": int(parts[0]), "deletions": int(parts[1]), "file": parts[2]})
+        if len(parts) == 3:
+            current["files"] += 1
+            if parts[0] != "-" and parts[1] != "-":
+                current["numstat"].append({"additions": int(parts[0]), "deletions": int(parts[1]), "file": parts[2]})
 
     if current is not None:
         finish(current)
     return commits
+
+
+def git_net(numstat, table):
+    """{language: net lines} of one commit by git's own count, from its
+    numstat. A file nothing counts and one of no known language are left
+    out: cloc counts neither, so there is nothing to hold git's lines against."""
+    net = {}
+    for entry in numstat:
+        lang = cf.language_for(entry["file"], table)
+        if lang not in (cf.UNCOUNTED, cf.OTHER):
+            net[lang] = net.get(lang, 0) + entry["additions"] - entry["deletions"]
+    return net
+
+
+def tree_lines(repo, rev, table):
+    """{language: lines} of the tree at rev by git's own count, as git_net counts a commit."""
+    raw = git(repo, "-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", cl.EMPTY_TREE, rev, "--")
+    numstat = []
+    for line in raw.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0] != "-":
+            numstat.append({"additions": int(parts[0]), "deletions": 0, "file": parts[2]})
+    return git_net(numstat, table)
+
+
+def cloc_net(lines):
+    """{language: net lines} of one commit's matrix: added less removed, over every line type."""
+    return {lang: sum(row[0::2]) - sum(row[1::2]) for lang, row in lines.items()}
+
+
+def count_gap(lines, net):
+    """{language: cloc's net lines less git's} for one commit, where the
+    two differ: `lines` is the commit's matrix and `net` its git_net. They
+    agree on a commit cloc counted right; Other is never compared, since
+    git_net leaves it out."""
+    counted = cloc_net(lines)
+    gap = {lang: counted.get(lang, 0) - net.get(lang, 0) for lang in set(counted) | set(net) if lang != cf.OTHER}
+    return {lang: lines for lang, lines in sorted(gap.items()) if lines}
+
+
+# How much unexplained drift is no warning: one line, or this share of a
+# language's lines at the revision when that is more. cloc's diff counts a
+# line that holds both code and a comment in both of its passes, so its net
+# for a commit can be a line off where such lines change (one commit in
+# 5,000 on a large history); a real miscount, a pass that timed out or files
+# left out, is hundreds of lines. The share is a judgement.
+DRIFT_NOISE = 1 / 1000
 
 
 def churn_of(result):
@@ -1180,6 +1235,22 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
     cache = cl.Cache(cache_path)
     measure_input = [{"hash": c["hash"], "parent": c["parents"][0] if c["parents"] else None,
                       "is_merge": is_merge_commit(c)} for c in commits]
+    # git's own count of each commit, which cloc's is held against below.
+    nets = {c["hash"]: git_net(c["numstat"], table) for c in commits if not is_merge_commit(c)}
+    if cache.legacy:
+        # A row of the previous cache version may hold a miscount (see
+        # cloc.Cache). One that agrees with git is kept, unless its commit
+        # changes more files than a run takes: the files cloc left out may
+        # have gained as many lines as they lost. The rest, and the rows of
+        # commits this history does not hold, are measured again.
+        files = {c["hash"]: c["files"] for c in commits}
+        held = [h for h in nets if h in cache.legacy]
+        for h in held:
+            if files[h] <= cl.MAX_DIFF_FILES and \
+                    not count_gap(cl.classified(h, cache.legacy[h], table, rules, adjustments)[0], nets[h]):
+                cache.adopt(h)
+        kept = sum(1 for h in held if cache.get(h) is not None)
+        report.detail("cache rows", f"{kept:,} of the previous format kept, {len(held) - kept:,} to measure again")
     nonmerge = sum(1 for m in measure_input if not m["is_merge"])
     uncached = sum(1 for m in measure_input if not m["is_merge"] and cache.get(m["hash"]) is None)
     if uncached:
@@ -1257,6 +1328,22 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
     reconciliation = diff(running_all, by_lang)
     mapping_check = diff(by_file_all, by_lang)
 
+    # How far git's own count of the measured commits is from its count of
+    # the tree: the lines a merge carries that no commit does, and a change
+    # two branches both made. Drift beyond it is a miscount.
+    at_rev = tree_lines(repo_dir, rev, table)
+    expected_drift = {lang: -at_rev.get(lang, 0) for lang in languages if lang != cf.OTHER}
+    gaps = []
+    for r in results:
+        if r["status"] == "ok":
+            for lang, lines in nets[r["full_hash"]].items():
+                if lang in expected_drift:
+                    expected_drift[lang] += lines
+            gap = count_gap(r["lines"], nets[r["full_hash"]])
+            if gap:
+                gaps.append((r["hash"], gap))
+    unexplained = {lang: sum(reconciliation[lang].values()) - expected_drift.get(lang, 0) for lang in languages}
+
     first_appearances = {}
     for r in results:
         if r["agent"] and r["agent"] != MISC and r["agent"] not in first_appearances:
@@ -1291,6 +1378,7 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
             "running_totals": {"all": running_all, "tests": running_tests},
             "reconciliation": reconciliation,
             "mapping_check": mapping_check,
+            "expected_drift": expected_drift,
             "unmeasured_commits": len(measured.failed),
             "pending_commits": len(measured.pending),
             "tokens": tokens,
@@ -1305,18 +1393,29 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
         report.warn(f"{s['unmeasured_commits']:,} commits could not be measured by cloc")
     if s["pending_commits"]:
         report.warn(f"{s['pending_commits']:,} commits not yet measured (--max-commits cap); rerun to continue")
-    rows, drifting = [], 0
+    rows, warned = [], set()
     for lang in languages:
         snap = by_lang.get(lang, {t: 0 for t in cl.TYPES})
         drift, mapping = reconciliation[lang], mapping_check[lang]
         if any(mapping.values()):
             report.warn(f"mapping mismatch for {lang}: {mapping}")
-        drifting += any(drift.values())
+        if abs(unexplained[lang]) > max(1, DRIFT_NOISE * sum(snap.values())):
+            warned.add(lang)
         rows.append((lang, f"{snap['code']:,}", f"{snap['comment']:,}", f"{snap['blank']:,}",
-                     f"{drift['code']:+} / {drift['comment']:+} / {drift['blank']:+}"))
-    if drifting:
-        report.warn(f"running totals drift from {branch}'s snapshot in {drifting} "
-                    f"language{'s' if drifting > 1 else ''} (-v shows the table)")
+                     f"{drift['code']:+} / {drift['comment']:+} / {drift['blank']:+}", f"{unexplained[lang]:+,}"))
+    if warned:
+        report.warn(f"running totals drift from {branch}'s snapshot in {len(warned)} "
+                    f"language{'s' if len(warned) > 1 else ''} beyond what its merges account for (-v shows the table)")
+        # The commits to look at, the largest differences first, in the
+        # languages warned of only: cloc counts some languages by other
+        # rules than git's lines, and those commits are not the miscount.
+        gaps = [(short, {lang: lines for lang, lines in gap.items() if lang in warned}) for short, gap in gaps]
+        gaps = [(short, gap) for short, gap in gaps if gap]
+        if gaps:
+            gaps.sort(key=lambda found: -max(abs(lines) for lines in found[1].values()))
+            named = [f"{short} " + ", ".join(f"{lang} {lines:+,}" for lang, lines in gap.items()) for short, gap in gaps[:5]]
+            more = f"; and {len(gaps) - 5:,} more" if len(gaps) > 5 else ""
+            report.detail("cloc vs git", "; ".join(named) + more)
     new = uncached - len(measured.failed) - len(measured.pending)
     report.done([f"{len(commits):,} commits on {branch} @ {rev[:7]}"],
                 f"{new:,} measured, {nonmerge - uncached:,} from cache")
@@ -1325,5 +1424,5 @@ def analyse(repo_dir, output_path, cache_path, archive_path, *, config=None, bra
     if review_due(previous, tokens):
         report.review(f"Token review (method {previous_method(previous)} -> {METHOD})",
                       review_rows(previous, tokens, archive_days, kept_archive(archive_path)))
-    report.table(f"Lines at {branch}", ("", "code", "comment", "blank", "drift"), rows)
+    report.table(f"Lines at {branch}", ("", "code", "comment", "blank", "drift", "unexplained"), rows)
     return output

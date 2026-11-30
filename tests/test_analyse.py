@@ -51,6 +51,74 @@ class TestParseLog(unittest.TestCase):
         self.assertEqual(commits[0]["date"][:10], "2025-01-01")
 
 
+class TestGitsOwnCount(unittest.TestCase):
+    """git's count of a commit's lines, which cloc's is held against."""
+
+    TABLE = {"swift": "Swift", "md": "Markdown", "/LICENSE": cf.UNCOUNTED}
+
+    def test_parse_log_reads_a_rename_as_a_removal_and_an_addition(self):
+        # With rename detection git gives one row, "old => new", that no
+        # language can be read from.
+        with tempfile.TemporaryDirectory() as d:
+            fx.make_renamed_repo(d)
+            rename = an.parse_log(d, "main")[1]
+            self.assertEqual(sorted((n["file"], n["additions"], n["deletions"]) for n in rename["numstat"]),
+                             [("middle", 3, 0), ("notes.md", 2, 0), ("notes.txt", 0, 2), ("old", 0, 3)])
+
+    def test_parse_log_keeps_a_name_outside_ascii_as_it_is(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx._git(d, "init", "-q", "-b", "main")
+            fx._write(d, "caf\u00e9.md", fx.README)
+            fx._git(d, "add", ".")
+            fx._git(d, "commit", "-q", "-m", "one")
+            self.assertEqual([n["file"] for n in an.parse_log(d, "main")[0]["numstat"]], ["caf\u00e9.md"])
+
+    def test_parse_log_counts_the_root_commit_whatever_the_users_git_shows(self):
+        # With log.showRoot off, git prints no numstat for a root commit.
+        with tempfile.TemporaryDirectory() as d:
+            fx.make_repo(d)
+            fx._git(d, "config", "log.showRoot", "false")
+            root = an.parse_log(d, "main")[0]
+            self.assertEqual(sorted(n["file"] for n in root["numstat"]), ["App/main.swift", "README.md"])
+            self.assertEqual(root["files"], 2)
+
+    def test_parse_log_counts_a_file_git_gives_no_lines_for(self):
+        # A binary file has no numstat row to sum, and is still a changed file.
+        with tempfile.TemporaryDirectory() as d:
+            fx._git(d, "init", "-q", "-b", "main")
+            fx._write(d, "a.md", fx.README)
+            with open(os.path.join(d, "blob.bin"), "wb") as f:
+                f.write(bytes(range(256)) * 4)
+            fx._git(d, "add", ".")
+            fx._git(d, "commit", "-q", "-m", "one")
+            commit = an.parse_log(d, "main")[0]
+            self.assertEqual([n["file"] for n in commit["numstat"]], ["a.md"])
+            self.assertEqual(commit["files"], 2)
+
+    def test_net_lines_per_language(self):
+        numstat = [{"file": "a.swift", "additions": 5, "deletions": 2}, {"file": "b/c.swift", "additions": 0, "deletions": 4},
+                   {"file": "README.md", "additions": 3, "deletions": 0}]
+        self.assertEqual(an.git_net(numstat, self.TABLE), {"Swift": -1, "Markdown": 3})
+
+    def test_a_file_nothing_counts_and_one_of_no_known_language_are_left_out(self):
+        # cloc counts neither, so git's lines for them have nothing to be held against.
+        numstat = [{"file": "LICENSE", "additions": 20, "deletions": 0}, {"file": "data.xyz", "additions": 7, "deletions": 0},
+                   {"file": "a.swift", "additions": 1, "deletions": 0}]
+        self.assertEqual(an.git_net(numstat, self.TABLE), {"Swift": 1})
+        self.assertEqual(an.git_net([], self.TABLE), {})
+
+    def test_cloc_net_is_added_less_removed_over_every_line_type(self):
+        self.assertEqual(an.cloc_net({"Swift": [3, 1, 2, 0, 1, 4], "Markdown": [0, 2, 0, 0, 0, 0]}), {"Swift": 1, "Markdown": -2})
+
+    def test_count_gap_is_where_cloc_and_git_differ(self):
+        lines = {"Swift": [3, 1, 2, 0, 1, 4], "Markdown": [5, 0, 0, 0, 0, 0]}
+        self.assertEqual(an.count_gap(lines, {"Swift": 1, "Markdown": 5}), {})
+        self.assertEqual(an.count_gap(lines, {"Swift": 1, "Markdown": 2}), {"Markdown": 3})
+        self.assertEqual(an.count_gap(lines, {"Markdown": 5}), {"Swift": 1})                  # git saw no Swift
+        self.assertEqual(an.count_gap({}, {"Swift": 4}), {"Swift": -4})                        # cloc saw none
+        self.assertEqual(an.count_gap({cf.OTHER: [9, 0, 0, 0, 0, 0]}, {}), {})                 # Other is never held against git
+
+
 @unittest.skipUnless(HAVE_CLOC, "cloc not installed")
 class TestAnalyse(unittest.TestCase):
     @classmethod
@@ -89,6 +157,7 @@ class TestAnalyse(unittest.TestCase):
         zero = {"code": 0, "comment": 0, "blank": 0}
         self.assertEqual(s["reconciliation"], {"Swift": zero, "Markdown": zero})
         self.assertEqual(s["mapping_check"], {"Swift": zero, "Markdown": zero})
+        self.assertEqual(s["expected_drift"], {"Swift": 0, "Markdown": 0})
         self.assertEqual(s["unmeasured_commits"], 0)
         self.assertEqual(s["pending_commits"], 0)
 
@@ -355,9 +424,17 @@ class TestInputs(unittest.TestCase):
             self.assertEqual(data["commits"][1]["status"], "ok")
             drifting = [l for l, v in data["summary"]["reconciliation"].items() if any(v.values())]
             self.assertTrue(drifting)
-            # Drift is shown by default, not only in -v's table.
-            self.assertIn(f"running totals drift from main's snapshot in {len(drifting)} "
-                          f"language{'s' if len(drifting) > 1 else ''} (-v shows the table)", rec.of("warn"))
+            # Drift no merge accounts for is shown by default, not only in -v's table.
+            # Python is two lines short. The page's language has as many
+            # lines as the snapshot, two of them under another line type:
+            # git's count does not tell the types apart, so that is no warning.
+            self.assertEqual({l: sum(v.values()) for l, v in data["summary"]["reconciliation"].items() if any(v.values())},
+                             {"Python": -2, "PHP/Pascal/Fortran/Pawn/BitBake/Assembly": 0})
+            self.assertIn("running totals drift from main's snapshot in 1 language beyond what its merges account for "
+                          "(-v shows the table)", rec.of("warn"))
+            # The commit to look at is the first: git counts the two lines of the
+            # file that became Python there, under the name cloc does not count.
+            self.assertIn(("cloc vs git", f"{data['commits'][0]['hash']} Python -2"), rec.of("detail"))
             # The table's guess: the page's old name takes the table's
             # language for its new name.
             self.assertEqual(data["commits"][0]["lines"],
@@ -517,7 +594,8 @@ class TestInputs(unittest.TestCase):
             self.assertEqual([c["pr"] for c in data["commits"]], [None, None, 1, 1])
             self.assertEqual([r.label for r in rec.rows][:3], ["Commits", "Tokens", "Tests"])
             title, header, rows = rec.lines
-            self.assertEqual((title, header), ("Lines at main", ("", "code", "comment", "blank", "drift")))
+            self.assertEqual((title, header), ("Lines at main", ("", "code", "comment", "blank", "drift", "unexplained")))
+            self.assertEqual({r[5] for r in rows}, {"+0"})
             self.assertEqual({r[0] for r in rows}, set(data["languages"]))
             # A second run measures nothing new.
             rec = Recorder()
@@ -527,6 +605,184 @@ class TestInputs(unittest.TestCase):
             blame = [v for k, v in rec.of("detail") if k == "blame"]
             self.assertRegex(blame[0], r"^4 files, 0 blamed afresh, 4 from cache, \d[\d.]*(s|m\d\ds|h\d\dm)$")
             self.assertFalse([w for w in rec.of("warn") if "drift" in w], rec.of("warn"))
+
+    def make_merge_with_a_line_of_its_own(self, d):
+        """Five lines on main, one more at each end from the two branches, and
+        a merge that adds a line no commit holds."""
+        fx._git(d, "init", "-q", "-b", "main")
+        fx._write(d, "notes.md", "b\nc\nd\ne\nf\n")
+        fx._git(d, "add", ".")
+        fx._git(d, "commit", "-q", "-m", "Notes", date="2025-01-01T10:00:00+00:00")
+        fx._git(d, "checkout", "-q", "-b", "feature")
+        fx._write(d, "notes.md", "b\nc\nd\ne\nf\ng\n")
+        fx._git(d, "commit", "-q", "-am", "An end", date="2025-01-02T10:00:00+00:00")
+        fx._git(d, "checkout", "-q", "main")
+        fx._write(d, "notes.md", "a\nb\nc\nd\ne\nf\n")
+        fx._git(d, "commit", "-q", "-am", "A start", date="2025-01-03T10:00:00+00:00")
+        fx._git(d, "merge", "-q", "--no-ff", "--no-commit", "feature")
+        fx._write(d, "notes.md", "a\nb\nc\nd\ne\nf\ng\nh\n")
+        fx._git(d, "commit", "-q", "-am", "Merge branch 'feature'", date="2025-01-04T10:00:00+00:00")
+
+    def test_drift_a_merge_accounts_for_is_no_warning(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.make_merge_with_a_line_of_its_own(d)
+            rec = Recorder()
+            data = an.analyse(d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"), report=rec)
+            s = data["summary"]
+            self.assertEqual(s["head_snapshot"]["all"], {"Markdown": {"code": 8, "comment": 0, "blank": 0}})
+            # The three commits hold seven of the eight lines: the merge's own is in no commit.
+            self.assertEqual(s["reconciliation"], {"Markdown": {"code": -1, "comment": 0, "blank": 0}})
+            self.assertEqual(s["expected_drift"], {"Markdown": -1})
+            self.assertEqual(rec.of("warn"), [])
+            title, header, rows = rec.lines
+            self.assertEqual(rows, [("Markdown", "8", "0", "0", "-1 / +0 / +0", "+0")])
+            self.assertFalse([label for label, _ in rec.of("detail") if label == "cloc vs git"])
+
+    def miscounting(self, commit, path, extra):
+        """cl.diff_commit, but with `extra` more code lines added to `path` in one commit."""
+        real = an.cl.diff_commit
+
+        def differ(repo, parent, this):
+            rows = real(repo, parent, this)
+            if this == commit:
+                rows["added"][path]["code"] += extra
+            return rows
+        return mock.patch.object(an.cl, "diff_commit", side_effect=differ)
+
+    def test_drift_no_merge_accounts_for_is_a_warning_that_names_the_commit(self):
+        with tempfile.TemporaryDirectory() as d:
+            hashes = fx.make_repo(d)
+            rec = Recorder()
+            with self.miscounting(hashes[1], "App/main.swift", 10):
+                data = an.analyse(d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"), report=rec)
+            s = data["summary"]
+            self.assertEqual(s["reconciliation"]["Swift"], {"code": 10, "comment": 0, "blank": 0})
+            self.assertEqual(s["expected_drift"], {"Swift": 0, "Markdown": 0})
+            self.assertEqual(rec.of("warn"), ["running totals drift from main's snapshot in 1 language beyond what its merges "
+                                              "account for (-v shows the table)"])
+            self.assertIn(("cloc vs git", f"{hashes[1][:7]} Swift +10"), rec.of("detail"))
+            title, header, rows = rec.lines
+            self.assertEqual({r[0]: r[5] for r in rows}, {"Swift": "+10", "Markdown": "+0"})
+
+    def test_a_merge_and_a_miscount_together_warn_only_of_the_miscount(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.make_merge_with_a_line_of_its_own(d)
+            first = fx._git(d, "rev-list", "--max-parents=0", "main")
+            rec = Recorder()
+            with self.miscounting(first, "notes.md", 4):
+                data = an.analyse(d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"), report=rec)
+            self.assertEqual(data["summary"]["reconciliation"], {"Markdown": {"code": 3, "comment": 0, "blank": 0}})
+            self.assertEqual(data["summary"]["expected_drift"], {"Markdown": -1})
+            self.assertEqual(len(rec.of("warn")), 1)
+            self.assertEqual(rec.lines[2], [("Markdown", "8", "0", "0", "+3 / +0 / +0", "+4")])
+            self.assertIn(("cloc vs git", f"{first[:7]} Markdown +4"), rec.of("detail"))
+
+    def test_unexplained_drift_within_a_line_in_a_thousand_is_no_warning(self):
+        # cloc's own diff can be a line off for a commit; that is not worth a
+        # warning on every run of a large repository.
+        with tempfile.TemporaryDirectory() as d:
+            fx._git(d, "init", "-q", "-b", "main")
+            fx._write(d, "long.md", "".join(f"line {i}\n" for i in range(1500)))
+            fx._git(d, "add", ".")
+            fx._git(d, "commit", "-q", "-m", "Long", date="2025-01-01T10:00:00+00:00")
+            first = fx._git(d, "rev-parse", "HEAD")
+            for extra, warnings in ((1, 0), (2, 1)):                       # 1,500 lines allow one and a half
+                with self.subTest(extra=extra):
+                    rec = Recorder()
+                    with self.miscounting(first, "long.md", extra):
+                        data = an.analyse(d, os.path.join(d, f"o{extra}.json"), os.path.join(d, f"c{extra}.json"),
+                                          os.path.join(d, "t.json"), report=rec)
+                    self.assertEqual(data["summary"]["reconciliation"]["Markdown"]["code"], extra)
+                    self.assertEqual(len(rec.of("warn")), warnings)
+                    self.assertEqual(rec.lines[2], [("Markdown", "1,500", "0", "0", f"+{extra} / +0 / +0", f"+{extra}")])
+                    named = [value for label, value in rec.of("detail") if label == "cloc vs git"]
+                    self.assertEqual(named, [f"{first[:7]} Markdown +2"] if warnings else [])
+
+    def test_one_line_of_unexplained_drift_is_no_warning_however_small_the_language(self):
+        # Ten lines of Swift allow a hundredth of a line by the share alone.
+        with tempfile.TemporaryDirectory() as d:
+            hashes = fx.make_repo(d)
+            for extra, warnings in ((1, 0), (2, 1)):
+                with self.subTest(extra=extra):
+                    rec = Recorder()
+                    with self.miscounting(hashes[1], "App/main.swift", extra):
+                        an.analyse(d, os.path.join(d, f"o{extra}.json"), os.path.join(d, f"c{extra}.json"),
+                                   os.path.join(d, "t.json"), report=rec)
+                    self.assertEqual(len(rec.of("warn")), warnings)
+
+    def test_only_the_languages_warned_of_have_their_commits_named(self):
+        # A language cloc counts by other rules than git's lines would
+        # otherwise fill the list with commits that are not the miscount.
+        with tempfile.TemporaryDirectory() as d:
+            hashes = fx.make_repo(d)
+            rec = Recorder()
+            with self.miscounting(hashes[1], "App/main.swift", 10), self.miscounting(hashes[0], "README.md", 1):
+                data = an.analyse(d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"), report=rec)
+            self.assertEqual({l: sum(v.values()) for l, v in data["summary"]["reconciliation"].items()}, {"Swift": 10, "Markdown": 1})
+            self.assertEqual(rec.of("warn"), ["running totals drift from main's snapshot in 1 language beyond what its merges "
+                                              "account for (-v shows the table)"])
+            self.assertEqual([value for label, value in rec.of("detail") if label == "cloc vs git"], [f"{hashes[1][:7]} Swift +10"])
+
+    def test_a_row_of_the_previous_cache_for_a_commit_of_too_many_files_is_measured_again(self):
+        # Its net lines can agree with git's while files are missing from
+        # it: the files cloc left out may have gained as many lines as they lost.
+        with tempfile.TemporaryDirectory() as d:
+            fx.make_repo(d)
+            args = (d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"))
+            first = an.analyse(*args, report=ui.Reporter())
+            self.as_version_3(args[2])
+            rec = Recorder()
+            with mock.patch.object(an.cl, "MAX_DIFF_FILES", 1):          # the first two commits change two files each
+                again = an.analyse(*args, report=rec)
+            self.assertIn(("cache rows", "1 of the previous format kept, 2 to measure again"), rec.of("detail"))
+            self.assertEqual(rec.of("done")[0][1], ("2 measured, 1 from cache",))
+            self.assertEqual([c["lines"] for c in again["commits"]], [c["lines"] for c in first["commits"]])
+
+    def as_version_3(self, cache_path, change=None):
+        """Rewrite a cache file as the previous version's, after `change(commits)`."""
+        with open(cache_path) as f:
+            data = json.load(f)
+        self.assertEqual(data["version"], 4)
+        if change:
+            change(data["commits"])
+        with open(cache_path, "w") as f:
+            json.dump({"version": 3, "commits": data["commits"]}, f)
+
+    def test_rows_of_the_previous_cache_that_agree_with_git_are_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx.make_repo(d)
+            args = (d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"))
+            first = an.analyse(*args, report=ui.Reporter())
+            self.as_version_3(args[2])
+            rec = Recorder()
+            again = an.analyse(*args, report=rec)
+            self.assertEqual(rec.of("done")[0][1], ("0 measured, 3 from cache",))
+            self.assertIn(("cache rows", "3 of the previous format kept, 0 to measure again"), rec.of("detail"))
+            self.assertEqual([c["lines"] for c in again["commits"]], [c["lines"] for c in first["commits"]])
+            with open(args[2]) as f:
+                self.assertEqual(json.load(f)["version"], 4)
+
+    def test_a_row_of_the_previous_cache_that_git_contradicts_is_measured_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            hashes = fx.make_repo(d)
+            args = (d, os.path.join(d, "o.json"), os.path.join(d, "c.json"), os.path.join(d, "t.json"))
+            first = an.analyse(*args, report=ui.Reporter())
+
+            def spoil(commits):
+                # What a timed-out pass leaves: more lines added than the commit holds.
+                commits[hashes[1]]["added"]["App/main.swift"]["code"] += 10
+                commits["f" * 40] = commits[hashes[0]]                 # a commit this history does not hold
+            self.as_version_3(args[2], spoil)
+            rec = Recorder()
+            again = an.analyse(*args, report=rec)
+            self.assertEqual(rec.of("done")[0][1], ("1 measured, 2 from cache",))
+            self.assertIn(("cache rows", "2 of the previous format kept, 1 to measure again"), rec.of("detail"))
+            self.assertEqual([c["lines"] for c in again["commits"]], [c["lines"] for c in first["commits"]])
+            self.assert_no_drift(again["summary"])
+            self.assertEqual(rec.of("warn"), [])
+            with open(args[2]) as f:
+                saved = json.load(f)
+            self.assertEqual((saved["version"], set(saved["commits"])), (4, set(hashes[:3])))
 
     def test_run_summary_reports_the_test_share_at_head(self):
         with tempfile.TemporaryDirectory() as d:

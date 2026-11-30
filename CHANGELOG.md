@@ -6,6 +6,45 @@ All notable changes to clocwork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The warning that the running totals drift from the snapshot is given only
+  for drift that merges do not account for. Merge commits are not measured,
+  so the commits' sum differs from the tree wherever a merge holds lines of
+  its own or two branches made the same change; git's own count of the same
+  commits says by how many lines, and that much drift is expected. The
+  warning is for drift beyond it of more than one line and more than one
+  line in a thousand of a language's lines, and reads `beyond what its
+  merges account for`. Before, any drift was a warning, so a repository
+  whose merges hold lines of their own was warned on every run. `-v`'s table
+  gains a column, `unexplained`, and under the warning `-v` names the
+  commits where `cloc`'s count differs from git's in the languages warned
+  of. Drift between line types alone is in the table and is no warning. The
+  summary of `full_commit_data.json` carries `expected_drift`, the lines per
+  language that merges account for.
+
+### Fixed
+
+- A commit could be counted wrong when `cloc` ran slowly. `cloc` gives each
+  pass of a diff ten seconds and reports a wrong count when one runs out, as
+  much as the whole new file as added, without an error. It is now run with
+  no limit on a diff.
+
+- On macOS, a commit that changes more than 1,000 files lost the files past
+  the first 1,000: `cloc` joins its archives of the changed files with
+  `tar -A`, which the `tar` of macOS does not have. Such a commit is now
+  measured in runs of at most 1,000 files, with both names of a renamed file
+  in the same run, unless one of its file names cannot be listed for `cloc`
+  (a name outside printable ASCII, or with a quote or a backslash, among
+  others), when it stays in one run as before.
+
+- A cache written by an earlier release may hold rows from either fault. It
+  is checked on the first run: a row is kept when its commit changes no more
+  than 1,000 files and its net lines per language equal git's own count of
+  the commit, the others are measured again, and rows of commits outside the
+  analysed history are dropped. On a history where every row passes, this
+  costs no `cloc` run.
+
 ## [0.5.0] - 2026-11-29
 
 ### Added

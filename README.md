@@ -209,6 +209,35 @@ the repository's absolute path. It holds per-file rows rather than
 per-language totals, so changing the language table or the test-path rules
 below re-reads the cache instead of re-running `cloc`.
 
+`cloc` is run with no time limit on a diff. By default it gives each pass
+over a pair of files ten seconds, and when one runs out it reports a wrong
+count, as much as the whole new file as added, and says nothing. A commit
+that changes more than 1,000 files is measured in runs of at most 1,000,
+with both names of a renamed file in the same run: `cloc` joins its archives
+of the changed files with `tar -A`, which the `tar` of macOS does not have,
+so there it leaves out the files past the first 1,000. Such a commit stays
+in one run when one of its file names cannot be listed for `cloc`: a name
+outside printable ASCII, or with a quote or a backslash, among others.
+
+A cache written before these two rules is checked on the next run rather
+than discarded. A row is kept when its commit changes no more than 1,000
+files and its net lines per language equal git's own count of the commit;
+the others are measured again, and rows of commits outside the analysed
+history are dropped. The check is on net lines, so a row whose added and
+removed lines are wrong by the same amount passes it.
+
+The commits' sum is then held against a `cloc` count of the tree at the
+analysed commit. The two differ where a merge commit holds lines of its own
+or two branches made the same change, since merges are not measured, and
+git's own count of the same commits says by how many lines. Drift beyond
+that is a warning when it is more than one line and more than one line in a
+thousand of a language's lines: `cloc` counted some commit differently from
+git. `-v` prints the drift per language beside the part left unexplained,
+and under the warning it names the commits where the two counts differ in
+the languages warned of. A difference between line types alone, a line
+counted as a comment in one place and as code in the other, is shown and
+never warned of, because git does not tell the types apart.
+
 ## Configuration
 
 Optional. Searched in this order, first hit wins: `--config PATH`, then

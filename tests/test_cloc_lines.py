@@ -194,8 +194,38 @@ class TestCache(unittest.TestCase):
             self.assertEqual(c.dirty, 0)
             self.assertFalse(os.path.exists(p + ".tmp"))
             with open(p) as f:
-                self.assertEqual(json.load(f)["version"], 3)
+                self.assertEqual(json.load(f)["version"], 4)
             self.assertEqual(cl.Cache(p).get("abc"), self.ROWS)
+
+    def test_version_3_rows_are_held_back_until_adopted(self):
+        # A version 3 row may hold a miscount (a diff pass that timed out, or
+        # the files past the first 1,000 of a commit), so it is not served
+        # until the caller has checked it.
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "cache.json")
+            with open(p, "w") as f:
+                json.dump({"version": 3, "commits": {"good": self.ROWS, "bad": {"added": {}, "removed": {}}}}, f)
+            c = cl.Cache(p)
+            self.assertIsNone(c.get("good"))
+            self.assertEqual(c.legacy, {"good": self.ROWS, "bad": {"added": {}, "removed": {}}})
+            c.adopt("good")
+            self.assertEqual(c.get("good"), self.ROWS)
+            self.assertEqual(c.dirty, 1)
+            self.assertNotIn("good", c.legacy)
+            c.save()
+            with open(p) as f:
+                self.assertEqual(json.load(f), {"version": 4, "commits": {"good": self.ROWS}})
+            again = cl.Cache(p)
+            self.assertEqual((again.get("good"), again.get("bad"), again.legacy), (self.ROWS, None, {}))
+
+    def test_a_cache_of_this_version_holds_nothing_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "cache.json")
+            c = cl.Cache(p)
+            c.put("abc", self.ROWS)
+            c.save()
+            self.assertEqual(cl.Cache(p).legacy, {})
+            self.assertEqual(cl.Cache(os.path.join(d, "none.json")).legacy, {})
 
     def test_version_2_is_discarded(self):
         # Per-language aggregates cannot be turned back into per-file rows.
@@ -211,6 +241,125 @@ class TestCache(unittest.TestCase):
             with open(p, "w") as f:
                 f.write("{not valid json at all")
             self.assertIsNone(cl.Cache(p).get("x"))
+
+
+class TestDiffCommit(unittest.TestCase):
+    """How cloc is asked for one commit's rows, with cloc and git stood in for."""
+
+    PART = {"added": {}, "removed": {}}
+
+    def run_with(self, files, repo="/nowhere", pairs=()):
+        calls = []
+
+        def fake_cloc(args, cwd):
+            listing = [a for a in args if a.startswith("--list-file=")]
+            names = None
+            if listing:
+                with open(listing[0].split("=", 1)[1], encoding="utf-8", errors="surrogateescape") as f:
+                    names = f.read().split("\n")[:-1]
+            calls.append((args, names))
+            counted = names if names is not None else files
+            return {"added": {n: {"code": 1, "comment": 0, "blank": 0} for n in counted}, "removed": {}}
+
+        with mock.patch.object(cl, "changed_files", return_value=list(files)), \
+                mock.patch.object(cl, "renamed_pairs", return_value=list(pairs)), \
+                mock.patch.object(cl, "run_cloc", side_effect=fake_cloc):
+            rows = cl.diff_commit(repo, "p" * 40, "c" * 40)
+        return rows, calls
+
+    def test_no_diff_pass_may_time_out(self):
+        # cloc gives a pass 10 seconds by default; one that runs out leaves a
+        # wrong row behind and says nothing.
+        rows, calls = self.run_with(["a.swift"])
+        (args, names), = calls
+        self.assertEqual(args, ["--git", "--diff", "--by-file", "--diff-timeout", "0", "p" * 40, "c" * 40])
+        self.assertIsNone(names)
+        self.assertEqual(set(rows["added"]), {"a.swift"})
+
+    def test_a_root_commit_is_diffed_against_the_empty_tree(self):
+        with mock.patch.object(cl, "changed_files", return_value=["a.swift"]) as listed, \
+                mock.patch.object(cl, "run_cloc", return_value=self.PART) as ran:
+            cl.diff_commit("/nowhere", None, "c" * 40)
+        listed.assert_called_once_with("/nowhere", cl.EMPTY_TREE, "c" * 40)
+        self.assertEqual(ran.call_args.args[0][-2:], [cl.EMPTY_TREE, "c" * 40])
+
+    def test_as_many_files_as_one_run_takes_go_in_one_run(self):
+        files = [f"f{i:04}.swift" for i in range(cl.MAX_DIFF_FILES)]
+        rows, calls = self.run_with(files)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0][1])
+        self.assertEqual(len(rows["added"]), cl.MAX_DIFF_FILES)
+
+    def test_a_commit_of_more_files_is_measured_in_pieces(self):
+        # cloc loses the files past the first 1,000 on macOS: it joins its
+        # archives with `tar -A`, which bsdtar does not have.
+        files = [f"f{i:04}.swift" for i in range(2 * cl.MAX_DIFF_FILES + 1)]
+        rows, calls = self.run_with(files)
+        self.assertEqual([len(names) for _, names in calls], [cl.MAX_DIFF_FILES, cl.MAX_DIFF_FILES, 1])
+        self.assertEqual([n for _, names in calls for n in names], files)       # each file once, none lost
+        for args, _ in calls:
+            self.assertEqual(args[:5], ["--git", "--diff", "--by-file", "--diff-timeout", "0"])
+            self.assertEqual(args[-2:], ["p" * 40, "c" * 40])
+        self.assertEqual(set(rows["added"]), set(files))
+        self.assertEqual(rows["removed"], {})
+
+    def test_the_pieces_rows_are_merged_section_by_section(self):
+        files = [f"f{i:04}.swift" for i in range(cl.MAX_DIFF_FILES + 1)]
+        parts = iter([{"added": {"a": {"code": 1, "comment": 0, "blank": 0}}, "removed": {"b": {"code": 2, "comment": 0, "blank": 0}}},
+                      {"added": {"c": {"code": 3, "comment": 0, "blank": 0}}, "removed": {}}])
+        with mock.patch.object(cl, "changed_files", return_value=files), \
+                mock.patch.object(cl, "renamed_pairs", return_value=[]), \
+                mock.patch.object(cl, "run_cloc", side_effect=lambda args, cwd: next(parts)):
+            rows = cl.diff_commit("/nowhere", "p" * 40, "c" * 40)
+        self.assertEqual(rows, {"added": {"a": {"code": 1, "comment": 0, "blank": 0}, "c": {"code": 3, "comment": 0, "blank": 0}},
+                                "removed": {"b": {"code": 2, "comment": 0, "blank": 0}}})
+
+    def test_a_name_a_list_file_cannot_carry_keeps_the_commit_in_one_run(self):
+        # cloc reads the list a line at a time, skips a blank line and one
+        # that starts with #, and holds each name against git's own listing
+        # of the tree, where git quotes a name outside printable ASCII or
+        # with a quote or a backslash, and cloc drops trailing space. A name
+        # that fails to match is left out without a word, so such a commit
+        # is not measured in pieces.
+        many = [f"f{i:04}.swift" for i in range(cl.MAX_DIFF_FILES)]
+        for name in ("two\nlines.swift", "# heading.md", "   ", "ends in a return.md\r", "caf\u00e9.md", "na\u00efve dir/a.py",
+                     'a "quoted" name.md', "back\\slash.md", "tab\there.md", "trailing space.md "):
+            with self.subTest(name=name):
+                _, calls = self.run_with(many + [name])
+                self.assertEqual([names for _, names in calls], [None])
+        for name in ("with space.md", " leading.md", "trailing .md", "a#b.md", "it's.md", "(a) [b] {c} $d & e.md"):
+            with self.subTest(name=name):
+                _, calls = self.run_with(many + [name])
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[1][1], [name])
+
+    def test_a_renamed_file_keeps_both_its_names_in_one_piece(self):
+        # cloc pairs a renamed file's two names and reports the edit between
+        # them; apart, each would be a whole file removed or added.
+        files = [f"f{i:04}.swift" for i in range(cl.MAX_DIFF_FILES + 2)]
+        first, last = files[0], files[-1]
+        _, calls = self.run_with(files, pairs=[(first, last), (files[cl.MAX_DIFF_FILES - 1], files[cl.MAX_DIFF_FILES])])
+        pieces = [names for _, names in calls]
+        self.assertEqual(sorted(n for names in pieces for n in names), files)            # each file once
+        self.assertTrue(all(len(names) <= cl.MAX_DIFF_FILES for names in pieces))
+        for old, new in ((first, last), (files[cl.MAX_DIFF_FILES - 1], files[cl.MAX_DIFF_FILES])):
+            self.assertEqual([old in names for names in pieces], [new in names for names in pieces], (old, new))
+
+    def test_a_pair_is_a_piece_of_its_own_when_a_piece_takes_one_file(self):
+        with mock.patch.object(cl, "MAX_DIFF_FILES", 1):
+            _, calls = self.run_with(["a.md", "b.md", "c.md"], pairs=[("a.md", "c.md")])
+        self.assertEqual([names for _, names in calls], [["a.md", "c.md"], ["b.md"]])
+
+    def test_a_name_that_is_a_directory_in_the_work_tree_keeps_the_commit_in_one_run(self):
+        # cloc takes a listed name that is a directory where it runs as
+        # every file under it, which would count those files in two pieces.
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "docs"))
+            many = [f"f{i:04}.swift" for i in range(cl.MAX_DIFF_FILES)]
+            _, calls = self.run_with(many + ["docs"], repo=d)
+            self.assertEqual([names for _, names in calls], [None])
+            _, calls = self.run_with(many + ["docs.md"], repo=d)
+            self.assertEqual(len(calls), 2)
 
 
 class TestMatrixOrder(unittest.TestCase):
@@ -460,6 +609,82 @@ class TestRealCloc(unittest.TestCase):
         lines, tests = cl.classify_rows(cl.diff_commit(self.tmp.name, self.hashes[0], self.hashes[1]), self.table, cf.DEFAULT_RULES)
         self.assertEqual(lines, {"Swift": fx.SWIFT_ROW_2})
         self.assertEqual(tests, {"Swift": fx.SWIFT_TEST_ROW_2})
+
+    def test_changed_files_lists_what_differs_between_two_trees(self):
+        self.assertEqual(sorted(cl.changed_files(self.tmp.name, cl.EMPTY_TREE, self.hashes[0])), ["App/main.swift", "README.md"])
+        self.assertEqual(sorted(cl.changed_files(self.tmp.name, self.hashes[0], self.hashes[1])),
+                         ["App/main.swift", "Tests/AppTests.swift"])
+
+    def test_changed_files_of_a_missing_revision_is_an_error(self):
+        with self.assertRaises(cl.ClocError):
+            cl.changed_files(self.tmp.name, cl.EMPTY_TREE, "0" * 40)
+
+    def test_a_commit_measured_in_pieces_gives_the_rows_of_one_run(self):
+        # The real cloc, one file to a piece: an added file, a changed one,
+        # a removed one, and names with a space and a quote.
+        with tempfile.TemporaryDirectory() as d:
+            fx._git(d, "init", "-q", "-b", "main")
+            fx._write(d, "App/main.swift", fx.SWIFT_V1)
+            fx._write(d, "old notes.md", fx.README)
+            fx._write(d, "gone.md", fx.NOTES)
+            fx._git(d, "add", ".")
+            fx._git(d, "commit", "-q", "-m", "one")
+            first = fx._git(d, "rev-parse", "HEAD")
+            fx._write(d, "App/main.swift", fx.SWIFT_V2)
+            fx._write(d, "it's new.md", fx.README)
+            fx._write(d, "Tests/new test.swift", fx.TEST_SWIFT)
+            os.remove(os.path.join(d, "gone.md"))
+            fx._git(d, "add", "-A")
+            fx._git(d, "commit", "-q", "-m", "two")
+            second = fx._git(d, "rev-parse", "HEAD")
+            for parent, commit, files in ((None, first, 3), (first, second, 4)):
+                whole = cl.diff_commit(d, parent, commit)
+                with mock.patch.object(cl, "MAX_DIFF_FILES", 1), \
+                        mock.patch.object(cl, "run_cloc", wraps=cl.run_cloc) as ran:
+                    pieces = cl.diff_commit(d, parent, commit)
+                self.assertEqual(ran.call_count, files)
+                self.assertEqual(pieces, whole)
+            self.assertEqual(whole["added"]["Tests/new test.swift"], {"code": 2, "comment": 1, "blank": 0})
+            self.assertEqual(whole["added"]["it's new.md"], {"code": 2, "comment": 0, "blank": 1})
+            self.assertEqual(whole["removed"]["gone.md"], {"code": 1, "comment": 0, "blank": 0})
+            self.assertEqual(whole["added"]["App/main.swift"], {"code": 0, "comment": 1, "blank": 0})
+
+    def moved_directory(self, d):
+        """Four files of twenty lines moved from a/ to b/, each with a line added."""
+        fx._git(d, "init", "-q", "-b", "main")
+        for i in range(4):
+            fx._write(d, f"a/m{i}.py", "".join(f"x{n} = {i}\n" for n in range(20)))
+        fx._git(d, "add", ".")
+        fx._git(d, "commit", "-q", "-m", "one")
+        first = fx._git(d, "rev-parse", "HEAD")
+        fx._git(d, "mv", "a", "b")
+        for i in range(4):
+            with open(os.path.join(d, f"b/m{i}.py"), "a") as f:
+                f.write("y = 1\n")
+        fx._git(d, "commit", "-q", "-am", "two")
+        return first, fx._git(d, "rev-parse", "HEAD")
+
+    def test_renamed_pairs_are_the_files_git_calls_renamed(self):
+        with tempfile.TemporaryDirectory() as d:
+            first, second = self.moved_directory(d)
+            self.assertEqual(sorted(cl.renamed_pairs(d, first, second)), [(f"a/m{i}.py", f"b/m{i}.py") for i in range(4)])
+            self.assertEqual(cl.renamed_pairs(d, cl.EMPTY_TREE, first), [])
+            with self.assertRaises(cl.ClocError):
+                cl.renamed_pairs(d, first, "0" * 40)
+
+    def test_a_moved_directory_measured_in_pieces_gives_the_rows_of_one_run(self):
+        # One run reports four added lines under the old names. Old and new
+        # names in different pieces would give 80 lines removed and 84 added.
+        with tempfile.TemporaryDirectory() as d:
+            first, second = self.moved_directory(d)
+            whole = cl.diff_commit(d, first, second)
+            self.assertEqual(whole, {"added": {f"a/m{i}.py": {"code": 1, "comment": 0, "blank": 0} for i in range(4)},
+                                     "removed": {f"a/m{i}.py": {"code": 0, "comment": 0, "blank": 0} for i in range(4)}})
+            for size, runs in ((4, 2), (1, 4)):
+                with self.subTest(size=size), mock.patch.object(cl, "MAX_DIFF_FILES", size), \
+                        mock.patch.object(cl, "run_cloc", wraps=cl.run_cloc) as ran:
+                    self.assertEqual(cl.diff_commit(d, first, second), whole)
+                    self.assertEqual(ran.call_count, runs)
 
     def test_snapshot(self):
         by_lang, all_files, tests = cl.snapshot(self.tmp.name, "HEAD", self.table)

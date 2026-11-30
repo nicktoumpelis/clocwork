@@ -261,8 +261,106 @@ def build_language_table(repo, rev):
     return merge_language_tables(base, learn_extensions(repo, rev, base))
 
 
+# How many changed files one `cloc --git --diff` run is given. cloc archives
+# each side's changed files 1,000 at a time and joins the archives with
+# `tar -A`, which bsdtar (macOS) does not have: there every file past the
+# first 1,000 on a side is left out, and cloc says nothing (seen in 2.12).
+MAX_DIFF_FILES = 1000
+
+# No limit on a diff pass. cloc gives each of the four passes over a pair of
+# files 10 seconds; one that runs out leaves a wrong row, the whole new file
+# as added when it is the first, and cloc says nothing (seen in 2.12).
+_DIFF = ["--git", "--diff", "--by-file", "--diff-timeout", "0"]
+
+
+def changed_files(repo, parent, commit):
+    """The paths that differ between two trees, as cloc itself lists them:
+    by `git diff-tree`, with no rename detection."""
+    result = subprocess.run(["git", "-C", repo, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", parent, commit],
+                            capture_output=True, encoding="utf-8", errors="surrogateescape", env=paths.git_env())
+    if result.returncode != 0:
+        raise ClocError(result.stderr.strip() or f"git diff-tree exited with {result.returncode}")
+    return [name for name in result.stdout.split("\0") if name]
+
+
+def renamed_pairs(repo, parent, commit):
+    """[(old name, new name)] of the files git calls renamed between two
+    trees, by the command cloc itself pairs them with."""
+    result = subprocess.run(["git", "-C", repo, "--no-pager", "diff", "--name-status", "--diff-filter=ADRM", "-z", parent, commit],
+                            capture_output=True, encoding="utf-8", errors="surrogateescape", env=paths.git_env())
+    if result.returncode != 0:
+        raise ClocError(result.stderr.strip() or f"git diff exited with {result.returncode}")
+    fields = result.stdout.split("\0")
+    pairs, i = [], 0
+    while i < len(fields) and fields[i]:
+        if fields[i][0] in "RC":                     # a status, then two names
+            pairs.append((fields[i + 1], fields[i + 2]))
+            i += 3
+        else:                                        # a status, then one name
+            i += 2
+    return pairs
+
+
+def _listable(repo, name):
+    """Whether cloc's `--list-file` can name this file. cloc reads the list a
+    line at a time and skips a blank line and one that starts with `#`. It
+    holds each name against git's listing of the tree, where git quotes a
+    name outside printable ASCII or with a quote or a backslash, and cloc
+    drops trailing space: a name that does not match is left out silently.
+    And it takes a name that is a directory where it runs as every changed
+    file under it."""
+    return (name.isascii() and name.isprintable() and '"' not in name and "\\" not in name
+            and name == name.rstrip() and name.strip() != "" and not name.lstrip().startswith("#")
+            and not os.path.isdir(os.path.join(repo, name)))
+
+
+def _pieces(files, pairs, size):
+    """`files` in runs of at most `size`, in their order, with a renamed
+    file's two names in the same run: cloc pairs them and reports the edit
+    between them, where apart each is a whole file removed or added. A pair
+    alone is a run of its own when `size` is 1."""
+    partner = {}
+    for old, new in pairs:
+        partner.setdefault(old, new)
+        partner.setdefault(new, old)
+    pieces, placed, listed = [[]], set(), set(files)
+    for name in files:
+        if name in placed:
+            continue
+        other = partner.get(name)
+        unit = [name] + ([other] if other in listed and other not in placed and other != name else [])
+        placed.update(unit)
+        if pieces[-1] and len(pieces[-1]) + len(unit) > size:
+            pieces.append([])
+        pieces[-1].extend(unit)
+    return [piece for piece in pieces if piece]
+
+
 def diff_commit(repo, parent, commit):
-    return diff_rows(run_cloc(["--git", "--diff", "--by-file", parent or EMPTY_TREE, commit], repo))
+    """cloc's per-file rows for one commit against its parent, or against
+    the empty tree for a root commit.
+
+    A commit that changes more than MAX_DIFF_FILES files is measured in runs
+    of at most that many, each named its files by `--list-file`, and the
+    runs' rows are put together: a file is in one run only, and so are the
+    two names of a renamed one. When a name cannot go in a list file the
+    commit stays in one run, as it was before, and may then lose files on
+    macOS.
+    """
+    parent = parent or EMPTY_TREE
+    files = changed_files(repo, parent, commit)
+    if len(files) <= MAX_DIFF_FILES or not all(_listable(repo, name) for name in files):
+        return diff_rows(run_cloc(_DIFF + [parent, commit], repo))
+    rows = {"added": {}, "removed": {}}
+    with tempfile.TemporaryDirectory() as tmp:
+        listing = os.path.join(tmp, "files")
+        for piece in _pieces(files, renamed_pairs(repo, parent, commit), MAX_DIFF_FILES):
+            with open(listing, "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.writelines(name + "\n" for name in piece)
+            part = diff_rows(run_cloc(_DIFF + ["--list-file=" + listing, parent, commit], repo))
+            for section in rows:
+                rows[section].update(part[section])
+    return rows
 
 
 _UNSAFE = re.compile(r'[\\"\x00-\x1f\x7f]|\s+$')
@@ -380,11 +478,17 @@ class Cache:
     # 2: per-language aggregates that depended on the language table.
     # 3: per-file rows; language and test classification happen on read, so
     #    neither the table nor the test rules can invalidate an entry.
-    VERSION = 3
+    # 4: the same rows, measured with no limit on a diff pass and at most
+    #    MAX_DIFF_FILES files to a cloc run. A version 3 row may be wrong on
+    #    either count, so it is held back in `legacy` until the caller has
+    #    checked it and adopts it; the rest are measured again.
+    VERSION = 4
+    LEGACY = 3
 
     def __init__(self, path):
         self.path = path
         self.entries = {}
+        self.legacy = {}
         self.dirty = 0
         if os.path.exists(path):
             try:
@@ -394,6 +498,8 @@ class Cache:
                 return
             if data.get("version") == self.VERSION:
                 self.entries = data.get("commits", {})
+            elif data.get("version") == self.LEGACY:
+                self.legacy = data.get("commits", {})
 
     def get(self, commit_hash):
         return self.entries.get(commit_hash)
@@ -402,6 +508,10 @@ class Cache:
         self.entries[commit_hash] = rows
         self.dirty += 1
 
+    def adopt(self, commit_hash):
+        """Take a held-back version 3 row as this version's."""
+        self.put(commit_hash, self.legacy.pop(commit_hash))
+
     def save(self):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         tmp = self.path + ".tmp"
@@ -409,6 +519,14 @@ class Cache:
             json.dump({"version": self.VERSION, "commits": self.entries}, f, separators=(",", ":"), sort_keys=True)
         os.replace(tmp, self.path)
         self.dirty = 0
+
+
+def classified(commit_hash, rows, table, rules, adjustments):
+    """(lines, test_lines) of one commit's per-file rows, after the commit's
+    entry in `adjustments` ({hash: rename_adjustments entry}), if it has one."""
+    if commit_hash in adjustments:
+        rows = adjust_rows(rows, adjustments[commit_hash])
+    return classify_rows(rows, table, rules)
 
 
 MeasureResult = namedtuple("MeasureResult", "measured failed pending")
@@ -449,9 +567,7 @@ def measure_commits(repo, commits, cache, table, rules, max_commits=None, flush_
     measured, failed, pending = {}, [], []
 
     def classify(commit_hash, rows):
-        if commit_hash in adjustments:
-            rows = adjust_rows(rows, adjustments[commit_hash])
-        return classify_rows(rows, table, rules)
+        return classified(commit_hash, rows, table, rules, adjustments)
 
     todo = [c for c in commits if not c["is_merge"] and cache.get(c["hash"]) is None]
     if max_commits is not None:
