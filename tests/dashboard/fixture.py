@@ -238,6 +238,10 @@ def build(tokens=True, sources=False, crowded=False):
     head["Swift"]["code"] += 7
     reconciliation = json.loads(json.dumps(zero))
     reconciliation["Swift"]["code"] = -7
+    # git's own count of the commits is the same seven lines short of the
+    # tree: a merge holds them, so nothing is left unexplained.
+    expected_drift = {lang: 0 for lang in LANGS if lang != "Other"}
+    expected_drift["Swift"] = -7
     ai_commits = [c for c in commits if c["agent"] and c["agent"] != MISC]
     # With the archive only the commits of agents without logs lack a figure;
     # without it, every agent's do.
@@ -263,7 +267,7 @@ def build(tokens=True, sources=False, crowded=False):
             "head_snapshot": {"all": head, "tests": running_tests},
             "lines_at_head": lines_at_head,
             "running_totals": {"all": running, "tests": running_tests},
-            "reconciliation": reconciliation, "mapping_check": zero,
+            "reconciliation": reconciliation, "mapping_check": zero, "expected_drift": expected_drift,
             "unmeasured_commits": 0, "pending_commits": 0,
             "tokens": {
                 "method": 3, "measured_total": measured, "measured_days": len(measured_dates),
