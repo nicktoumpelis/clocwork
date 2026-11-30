@@ -6,6 +6,8 @@ All notable changes to clocwork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-30
+
 ### Changed
 
 - The warning that the running totals drift from the snapshot is given only
@@ -33,11 +35,11 @@ All notable changes to clocwork are recorded here. The format follows
   much as all the code and comments of the new file as added, with no error
   that clocwork, which runs it quietly, could see. It is now run with no limit
   on a diff pass, so a diff of a very long file of repeated lines, such as a
-  lock file, can take minutes where it used to end after ten seconds with that
-  file's changes dropped. Its separate limit on taking the comments out of one
-  file still applies; when that runs out, a file's code is counted as comment:
-  its net lines stay right, though its added and removed lines can be as much
-  as the whole file.
+  lock file, can take minutes where a pass used to be cut off after ten seconds
+  and the file counted wrong. Its separate limit on taking the comments out of
+  one file still applies; when that runs out, a file's code is counted as
+  comment: its net lines stay right, though its added and removed lines can be
+  as much as the whole file.
 
 - On macOS, a commit with more than 1,000 changed files on one side, before or
   after, lost those past the first 1,000: `cloc` joins its archives of the
@@ -527,7 +529,8 @@ First public release.
 - Every number, date and unit on the page is formatted for a region locale.
 - A `clocwork(1)` manual page.
 
-[Unreleased]: https://github.com/nicktoumpelis/clocwork/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/nicktoumpelis/clocwork/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/nicktoumpelis/clocwork/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.2.1...v0.3.0
