@@ -1,4 +1,4 @@
-.TH CLOCWORK 1 "2026-11-30" "clocwork 0.5.1" "User Commands"
+.TH CLOCWORK 1 "2026-12-10" "clocwork 0.5.1" "User Commands"
 .SH NAME
 clocwork \- lines per language, AI co\-authored commits and token cost over a repository's history
 .SH SYNOPSIS
@@ -189,7 +189,7 @@ The workspace: a sibling of the repository, overridden with
 .BR \-o .
 .TP
 .I clocwork.json
-Which repository the workspace belongs to. A run against another repository is refused rather than overwriting the workspace. It also keeps
+Which repository the workspace belongs to, and its root commit. A run against another repository is refused rather than overwriting the workspace; a renamed one, recognised by its root commit, is not another, and the workspace follows it to its new remote, path and name. It also keeps
 .BR session_paths :
 the repository's current path, worktrees and earlier paths, each with the days it was the repository's, whose Claude Code sessions are read.
 .TP

@@ -193,6 +193,50 @@ class TestWorkspaceAndCache(unittest.TestCase):
                          os.path.join("/x", paths.cache_key("/code/myapp"), "cloc_cache.json"))
 
 
+class TestCarryCache(unittest.TestCase):
+    """The cache is keyed by path, its rows by content: a repository whose
+    path changed takes the cache of an earlier path instead of measuring its
+    whole history again."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def cache_for(self, repo, mtime):
+        path = paths.cache_path(repo, self.root)
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            json.dump({"version": cl.Cache.VERSION, "commits": {repo: []}}, f)
+        os.utime(path, (mtime, mtime))
+        return os.path.dirname(path)
+
+    def test_the_newest_earlier_cache_is_copied_to_the_new_path(self):
+        old = self.cache_for("/code/myapp", mtime=200)
+        self.cache_for("/old/myapp", mtime=100)
+        with open(os.path.join(old, "blame_cache.json"), "w") as f:
+            f.write("{}")
+        got = paths.carry_cache("/code/renamed", ["/old/myapp", "/code/myapp", "/code/renamed"], self.root)
+        self.assertEqual(got, old)
+        new = paths.cache_path("/code/renamed", self.root)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(new))), ["blame_cache.json", "cloc_cache.json"])
+        with open(new) as f:
+            self.assertEqual(json.load(f)["commits"], {"/code/myapp": []})
+        self.assertTrue(os.path.exists(os.path.join(old, "cloc_cache.json")))      # copied, not moved
+
+    def test_an_existing_cache_is_never_replaced(self):
+        self.cache_for("/code/myapp", mtime=200)
+        mine = self.cache_for("/code/renamed", mtime=100)
+        self.assertIsNone(paths.carry_cache("/code/renamed", ["/code/myapp"], self.root))
+        self.assertEqual(os.stat(os.path.join(mine, "cloc_cache.json")).st_mtime, 100)
+
+    def test_no_earlier_cache_carries_nothing(self):
+        self.assertIsNone(paths.carry_cache("/code/renamed", ["/code/myapp", "/code/renamed"], self.root))
+        self.assertFalse(os.path.exists(os.path.dirname(paths.cache_path("/code/renamed", self.root))))
+
+
 class TestRemoteUrl(unittest.TestCase):
     def check(self, remote, want):
         with tempfile.TemporaryDirectory() as d:
@@ -307,6 +351,237 @@ class TestIdentity(unittest.TestCase):
             f.write('{"version": "0.1.0"}')
         with self.assertRaises(paths.WorkspaceMismatch):
             paths.check_identity(self.ws, self.repo, "0.1.0")
+
+
+class TestRoots(unittest.TestCase):
+    """A repository's root commits survive a rename of its folder and its
+    remote, so they are what tells a renamed repository from another."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self.tmp.name)
+        self.repo = os.path.join(self.root, "myapp")
+        os.makedirs(self.repo)
+        self.ws = os.path.join(self.root, "myapp-stats")
+        os.makedirs(self.ws)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_data(self, data):
+        with open(os.path.join(self.ws, "full_commit_data.json"), "w") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+
+    def test_a_repository_has_its_first_commit_as_root(self):
+        hashes = fx.make_repo(self.repo)
+        self.assertEqual(paths.repo_roots(self.repo), [hashes[0]])
+
+    def test_an_empty_repository_has_no_roots(self):
+        git(self.repo, "init", "-q")
+        self.assertEqual(paths.repo_roots(self.repo), [])
+
+    def test_recorded_roots_prefer_the_identity_field(self):
+        self.write_data({"commits": [{"full_hash": "f0e1"}]})
+        self.assertEqual(paths.recorded_roots(self.ws, {"repo_roots": ["abc"]}), ["abc"])
+
+    def test_recorded_roots_fall_back_to_the_first_analysed_commit(self):
+        self.write_data({"commits": [{"full_hash": "f0e1"}, {"full_hash": "a1b2"}]})
+        self.assertEqual(paths.recorded_roots(self.ws, {}), ["f0e1"])
+
+    def test_recorded_roots_of_a_workspace_with_neither_are_empty(self):
+        self.assertEqual(paths.recorded_roots(self.ws, {}), [])
+        self.write_data("{not json")
+        self.assertEqual(paths.recorded_roots(self.ws, {}), [])
+        self.write_data({"commits": []})
+        self.assertEqual(paths.recorded_roots(self.ws, {"repo_roots": "abc"}), [])
+        self.write_data({"commits": [{"hash": "f0e"}]})
+        self.assertEqual(paths.recorded_roots(self.ws, {"repo_roots": [1, 2]}), [])
+
+
+class TestRename(unittest.TestCase):
+    """A repository renamed (its remote, its folder, or both) keeps its
+    workspace: the shared root commit says it is the same repository."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self.tmp.name)
+        self.repo = os.path.join(self.root, "myapp")
+        os.makedirs(self.repo)
+        fx.make_repo(self.repo)
+        git(self.repo, "remote", "add", "origin", "git@github.com:x/myapp.git")
+        self.ws = os.path.join(self.root, "myapp-stats")
+        self.ident_path = os.path.join(self.ws, paths.IDENTITY_FILE)
+        paths.check_identity(self.ws, self.repo, "0.1.0")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_ident(self, ident):
+        with open(self.ident_path, "w") as f:
+            json.dump(ident, f)
+
+    def write_data(self, data):
+        with open(os.path.join(self.ws, "full_commit_data.json"), "w") as f:
+            json.dump(data, f)
+
+    def rename(self, name="renamed", remote="git@github.com:x/renamed.git"):
+        renamed = os.path.join(self.root, name)
+        shutil.move(self.repo, renamed)
+        if remote:
+            git(renamed, "remote", "set-url", "origin", remote)
+        return renamed
+
+    def test_a_new_workspace_records_its_roots(self):
+        self.assertEqual(paths.read_identity(self.ws)["repo_roots"], paths.repo_roots(self.repo))
+
+    def test_a_renamed_remote_with_the_same_root_is_accepted(self):
+        git(self.repo, "remote", "set-url", "origin", "git@github.com:x/renamed.git")
+        ident, was = paths.claim_workspace(self.ws, self.repo, "0.1.0")
+        self.assertEqual(was, "https://github.com/x/myapp")
+        self.assertEqual(ident["repo_remote"], "https://github.com/x/renamed")
+        self.assertEqual(paths.read_identity(self.ws)["repo_remote"], "https://github.com/x/renamed")
+
+    def test_a_renamed_folder_and_remote_update_path_and_name(self):
+        renamed = self.rename()
+        ident, was = paths.claim_workspace(self.ws, renamed, "0.1.0")
+        self.assertEqual((ident["repo_path"], ident["repo_name"]), (renamed, "renamed"))
+        self.assertEqual(was, "https://github.com/x/myapp")
+        on_disk = paths.read_identity(self.ws)
+        self.assertEqual((on_disk["repo_path"], on_disk["repo_name"]), (renamed, "renamed"))
+
+    def test_a_renamed_folder_without_a_remote_is_accepted_by_root(self):
+        git(self.repo, "remote", "remove", "origin")
+        os.remove(self.ident_path)
+        paths.check_identity(self.ws, self.repo, "0.1.0")
+        renamed = self.rename(remote=None)
+        ident, was = paths.claim_workspace(self.ws, renamed, "0.1.0")
+        self.assertEqual((ident["repo_path"], ident["repo_name"], was), (renamed, "renamed", self.repo))
+
+    def test_a_different_root_is_still_refused(self):
+        other = os.path.join(self.root, "other")
+        os.makedirs(other)
+        fx.make_polyglot_repo(other)
+        git(other, "remote", "add", "origin", "git@github.com:x/other.git")
+        with self.assertRaises(paths.WorkspaceMismatch) as ctx:
+            paths.claim_workspace(self.ws, other, "0.1.0")
+        self.assertIn("x/other", str(ctx.exception))
+        self.assertEqual(paths.read_identity(self.ws)["repo_remote"], "https://github.com/x/myapp")
+
+    def test_a_workspace_without_roots_or_data_is_still_refused(self):
+        ident = paths.read_identity(self.ws)
+        del ident["repo_roots"]
+        self.write_ident(ident)
+        git(self.repo, "remote", "set-url", "origin", "git@github.com:x/renamed.git")
+        with self.assertRaises(paths.WorkspaceMismatch):
+            paths.claim_workspace(self.ws, self.repo, "0.1.0")
+
+    def test_roots_are_recorded_on_a_matching_run(self):
+        ident = paths.read_identity(self.ws)
+        del ident["repo_roots"]
+        self.write_ident(ident)
+        self.assertIsNone(paths.claim_workspace(self.ws, self.repo, "0.1.0")[1])
+        self.assertEqual(paths.read_identity(self.ws)["repo_roots"], paths.repo_roots(self.repo))
+
+    def test_a_workspace_from_before_roots_is_recognised_by_its_data(self):
+        ident = paths.read_identity(self.ws)
+        del ident["repo_roots"]
+        self.write_ident(ident)
+        self.write_data({"commits": [{"full_hash": paths.repo_roots(self.repo)[0]}]})
+        git(self.repo, "remote", "set-url", "origin", "git@github.com:x/renamed.git")
+        self.assertEqual(paths.claim_workspace(self.ws, self.repo, "0.1.0")[1], "https://github.com/x/myapp")
+
+    def test_a_plain_move_updates_the_path_and_keeps_the_name(self):
+        os.makedirs(os.path.join(self.root, "elsewhere"))
+        moved = self.rename(name=os.path.join("elsewhere", "myapp"), remote=None)
+        ident, was = paths.claim_workspace(self.ws, moved, "0.1.0")
+        self.assertEqual((ident["repo_path"], ident["repo_name"], was), (moved, "myapp", None))
+        self.assertEqual(paths.read_identity(self.ws)["repo_path"], moved)
+
+    def test_a_renamed_folder_with_the_same_remote_takes_the_new_name(self):
+        renamed = self.rename(remote=None)
+        ident, was = paths.claim_workspace(self.ws, renamed, "0.1.0")
+        self.assertEqual((ident["repo_path"], ident["repo_name"], was), (renamed, "renamed", self.repo))
+
+    def test_a_live_clone_run_against_the_workspace_leaves_it_as_it_is(self):
+        # A second clone or linked worktree pointed at the main workspace with
+        # -o is not a move: the main checkout is still there.
+        clone = os.path.join(self.root, "myapp-clone")
+        git(self.root, "clone", "-q", self.repo, clone)
+        git(clone, "remote", "set-url", "origin", "git@github.com:x/myapp.git")
+        before = paths.read_identity(self.ws)
+        ident, was = paths.claim_workspace(self.ws, clone, "0.1.0")
+        self.assertEqual((ident, was), (before, None))
+        self.assertEqual(paths.read_identity(self.ws), before)
+
+    def test_a_live_clone_without_a_remote_is_still_refused(self):
+        git(self.repo, "remote", "remove", "origin")
+        os.remove(self.ident_path)
+        paths.check_identity(self.ws, self.repo, "0.1.0")
+        clone = os.path.join(self.root, "myapp-clone")
+        git(self.root, "clone", "-q", self.repo, clone)
+        git(clone, "remote", "remove", "origin")
+        with self.assertRaises(paths.WorkspaceMismatch):
+            paths.claim_workspace(self.ws, clone, "0.1.0")
+
+    def test_a_workspace_used_with_o_is_found_without_it(self):
+        # Run once with -o and the old workspace, then without: the old one
+        # now records this path, and an empty new one must not start beside it.
+        renamed = self.rename()
+        paths.claim_workspace(self.ws, renamed, "0.1.0")
+        new_ws = os.path.join(self.root, "renamed-stats")
+        with self.assertRaises(paths.WorkspaceMismatch) as ctx:
+            paths.claim_workspace(new_ws, renamed, "0.1.0")
+        self.assertIn(self.ws, str(ctx.exception))
+        self.assertFalse(os.path.exists(new_ws))
+
+    def test_a_moved_workspace_without_a_list_keeps_its_old_path(self):
+        # No session_paths yet: the old path must survive repo_path's update.
+        moved = self.rename()
+        paths.claim_workspace(self.ws, moved, "0.1.0")
+        entries = paths.remember_session_paths(self.ws, moved, "2026-12-09")
+        self.assertIn({"path": self.repo, "since": None, "until": "2026-12-09"}, entries)
+        self.assertIn({"path": moved, "since": None, "until": None}, entries)
+
+    def test_the_old_workspace_of_a_renamed_repository_stops_the_run(self):
+        renamed = self.rename()
+        new_ws = os.path.join(self.root, "renamed-stats")
+        with self.assertRaises(paths.WorkspaceMismatch) as ctx:
+            paths.claim_workspace(new_ws, renamed, "0.1.0")
+        self.assertIn(self.ws, str(ctx.exception))
+        self.assertIn(new_ws, str(ctx.exception))
+        self.assertFalse(os.path.exists(new_ws))
+
+    def test_a_sibling_whose_repository_still_exists_is_ignored(self):
+        # A second clone or a linked worktree starts its own workspace, as before.
+        clone = os.path.join(self.root, "myapp-clone")
+        git(self.root, "clone", "-q", self.repo, clone)
+        ident, was = paths.claim_workspace(os.path.join(self.root, "myapp-clone-stats"), clone, "0.1.0")
+        self.assertEqual((ident["repo_path"], was), (clone, None))
+
+    def test_a_sibling_of_another_repository_is_ignored(self):
+        other = os.path.join(self.root, "other")
+        os.makedirs(other)
+        fx.make_polyglot_repo(other)
+        shutil.rmtree(self.repo)          # myapp-stats now records a path that is gone
+        ident, was = paths.claim_workspace(os.path.join(self.root, "other-stats"), other, "0.1.0")
+        self.assertEqual((ident["repo_path"], was), (other, None))
+
+    def test_an_unreadable_sibling_is_skipped(self):
+        broken = os.path.join(self.root, "broken-stats")
+        os.makedirs(broken)
+        with open(os.path.join(broken, paths.IDENTITY_FILE), "w") as f:
+            f.write("{not json")
+        renamed = self.rename()
+        with self.assertRaises(paths.WorkspaceMismatch) as ctx:      # still finds myapp-stats
+            paths.claim_workspace(os.path.join(self.root, "renamed-stats"), renamed, "0.1.0")
+        self.assertIn(self.ws, str(ctx.exception))
+        self.assertNotIn(broken, str(ctx.exception))
+
+    def test_an_up_to_date_workspace_is_not_rewritten(self):
+        paths.claim_workspace(self.ws, self.repo, "0.1.0")
+        os.utime(self.ident_path, (1, 1))
+        self.assertIsNone(paths.claim_workspace(self.ws, self.repo, "0.1.0")[1])
+        self.assertEqual(os.stat(self.ident_path).st_mtime, 1)
 
 
 class TestInheritedGitEnvironment(unittest.TestCase):

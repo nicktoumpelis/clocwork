@@ -229,6 +229,53 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("version 99", err)
 
+    def rename(self):
+        renamed = os.path.join(self.root, "renamed")
+        shutil.move(self.repo, renamed)
+        return renamed
+
+    def test_a_renamed_repository_keeps_its_workspace_and_cache(self):
+        subprocess.run(["git", "-C", self.repo, "remote", "add", "origin", "git@github.com:x/poly.git"], check=True)
+        self.assertEqual(self.run_cli(self.repo, "--cache-dir", self.cache)[0], 0)
+        # A row no measurement makes: only a copy of the old cache carries it.
+        old = paths.cache_path(self.repo, self.cache)
+        with open(old) as f:
+            cache = json.load(f)
+        cache["commits"]["0" * 40] = []
+        with open(old, "w") as f:
+            json.dump(cache, f)
+        renamed = self.rename()
+        subprocess.run(["git", "-C", renamed, "remote", "set-url", "origin", "git@github.com:x/renamed.git"],
+                       check=True)
+        code, err = self.run_cli(renamed, "-o", self.ws, "--cache-dir", self.cache)
+        self.assertEqual((code, err), (0, ""))
+        ident = paths.read_identity(self.ws)
+        self.assertEqual((ident["repo_remote"], ident["repo_path"]), ("https://github.com/x/renamed", renamed))
+        with open(paths.cache_path(renamed, self.cache)) as f:
+            self.assertIn("0" * 40, json.load(f)["commits"])
+
+    def test_a_rename_is_reported_after_the_header(self):
+        subprocess.run(["git", "-C", self.repo, "remote", "add", "origin", "git@github.com:x/poly.git"], check=True)
+        self.assertEqual(self.run_cli("tokens", self.repo)[0], 0)
+        subprocess.run(["git", "-C", self.repo, "remote", "set-url", "origin", "git@github.com:x/renamed.git"],
+                       check=True)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main(["tokens", self.repo], homes={s.KEY: [self.projects] for s in sources.SOURCES})
+        self.assertEqual(code, 0)
+        lines = out.getvalue().splitlines()
+        self.assertTrue(lines[0].startswith("clocwork "), lines)
+        self.assertIn("https://github.com/x/poly", lines[1])
+        self.assertIn("renamed", lines[1])
+
+    def test_a_renamed_repository_without_its_workspace_names_the_old_one(self):
+        self.assertEqual(self.run_cli("tokens", self.repo)[0], 0)
+        renamed = self.rename()
+        code, err = self.run_cli("tokens", renamed)
+        self.assertEqual(code, 2)
+        self.assertIn(self.ws, err)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "renamed-stats")))
+
     def test_render_needs_no_repository(self):
         self.assertEqual(self.run_cli(self.repo, "--cache-dir", self.cache)[0], 0)
         os.remove(os.path.join(self.ws, "index.html"))

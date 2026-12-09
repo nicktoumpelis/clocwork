@@ -174,7 +174,7 @@ the repository it reports on. Pass `-o DIR` to put it elsewhere.
 
 ```
 foo-stats/
-  clocwork.json           which repository this workspace belongs to, and where its sessions ran
+  clocwork.json           which repository this workspace belongs to, its root commit, and where its sessions ran
   clocwork.toml           optional configuration (see below)
   token_usage.json        the token archive, per day, agent, model and effort; cannot be regenerated
   token_usage.v<N>.json   the archive as it was before the first save that converted it, N being its version; kept once, and there only after a conversion
@@ -188,7 +188,22 @@ backup for `token_usage.json`. `clocwork.json` is an identity guard. On every
 run the target repository is compared against it, by remote URL first and
 absolute path second, and a mismatch is refused with an error naming both
 repositories, so no ordinary mistake can overwrite one repository's token
-archive with another's. It also keeps `session_paths`: the directories the
+archive with another's. The exception is a repository that was renamed: its
+remote, its folder or both differ, but its root commit, which
+`clocwork.json` records, is the one the workspace was made for. That
+workspace is the repository's own: the run takes over its new remote, path
+and name, and says so. A workspace from before root commits were recorded
+takes it from the first commit in `full_commit_data.json`; one with neither
+is refused as before. A fork shares its root commit too, so pointing `-o` at
+a fork's workspace is accepted the same way. Rename the workspace with the
+repository (`foo-stats` to `bar-stats`), or pass `-o` with the old one: a run
+whose workspace does not exist yet stops, naming the old one, when a sibling
+`*-stats` workspace has the same root commit and its recorded repository
+path is gone, or is this repository's. A repository that moved keeps its
+name and has its recorded path updated. The recorded path follows only a
+repository whose old path is gone: a second clone or a linked worktree run
+against the workspace with `-o` leaves it as it is (and, with no remote to
+compare, is refused as before). It also keeps `session_paths`: the directories the
 repository's agent sessions can have run in, each with the UTC days it
 belonged to the repository. They are its current path, open-ended (run
 from a linked worktree, the main checkout too), and every linked worktree
@@ -199,13 +214,16 @@ that run's day: sessions there up to that day count, later ones do not, so
 a path reused by something else adds nothing once a run has seen it go.
 The exception is the repository moving back to a path it left: the path
 reopens for every day, the days it was away included. A workspace made
-before the list existed starts it with the path recorded when the workspace
-was made, closed on the first run if the repository has moved since.
+before the list existed starts it with the path last recorded, closed on the
+first run if the repository has moved since.
 Sessions in those directories on those days count (see Claude Code below).
 
 The `cloc` cache lives outside the workspace, in
 `$XDG_CACHE_HOME/clocwork/<name>-<hash>/` or `~/.cache/clocwork/`, keyed by
-the repository's absolute path. It holds per-file rows rather than
+the repository's absolute path. A repository whose path changed takes a copy
+of the newest cache of an earlier path it had (one in `session_paths`) on its
+first full run there, rather than measuring its whole history again. It
+holds per-file rows rather than
 per-language totals, so changing the language table or the test-path rules
 below re-reads the cache instead of re-running `cloc`.
 
