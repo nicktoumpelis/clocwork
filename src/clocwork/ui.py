@@ -368,8 +368,9 @@ class Terminal(Reporter):
         stop = threading.Event()
         try:
             if self.tick:
-                self.ticker = threading.Thread(target=self.spin, args=(stop,), name="clocwork-spinner", daemon=True)
-                self.ticker.start()
+                ticker = threading.Thread(target=self.spin, args=(stop,), name="clocwork-spinner", daemon=True)
+                ticker.start()
+                self.ticker = ticker        # only a started thread is joined
             yield
             ok = True
         finally:

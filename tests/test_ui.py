@@ -361,6 +361,18 @@ class TestTerminal(unittest.TestCase):
         self.assertEqual(out.getvalue(), after)
         self.assertEqual([t for t in threading.enumerate() if t.name == "clocwork-spinner"], [])
 
+    def test_a_ticker_that_cannot_start_does_not_hide_why(self):
+        from unittest import mock
+        out = Stream(tty=True)
+        report = ui.Terminal(out, tick=0.01)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaisesRegex(RuntimeError, "can't start new thread"):
+                with report.phase("Tokens", 1, 3):
+                    pass
+        self.assertIn("✗", out.getvalue())
+        self.assertIsNone(report.label)
+        self.assertIsNone(report.ticker)
+
     def test_no_ticker_without_a_tick(self):
         report = ui.Terminal(Stream(tty=True), clock=Clock())
         with report.phase("Tokens", 1, 3):
