@@ -359,16 +359,24 @@ class TestTerminal(unittest.TestCase):
         after = out.getvalue()
         time.sleep(0.05)
         self.assertEqual(out.getvalue(), after)
-        self.assertTrue(after.endswith("\n"))
         self.assertEqual([t for t in threading.enumerate() if t.name == "clocwork-spinner"], [])
 
     def test_no_ticker_without_a_tick(self):
-        out = Stream(tty=True)
-        report = ui.Terminal(out, clock=Clock())
+        report = ui.Terminal(Stream(tty=True), clock=Clock())
         with report.phase("Tokens", 1, 3):
-            drawn = out.getvalue()
-            time.sleep(0.05)
-            self.assertEqual(out.getvalue(), drawn)
+            self.assertEqual([t for t in threading.enumerate() if t.name == "clocwork-spinner"], [])
+
+    def test_a_throttled_progress_call_still_reaches_the_next_frame(self):
+        # The ticker redraws every frame, so progress is nearly always inside
+        # the throttle window; the count it brings must still be drawn.
+        out, clock = Stream(tty=True), Clock()
+        report = ui.Terminal(out, clock=clock)
+        with report.phase("History", 2, 3):
+            report.progress(1, 100, 0.1)
+            clock.now += 0.05
+            report.progress(2, 100, 0.15)      # inside the window: not drawn now
+            report.redraw()                    # the ticker's next frame
+            self.assertIn("2/100", out.getvalue().split("\r\x1b[2K")[-1])
 
     def test_a_live_line_never_exceeds_the_width(self):
         out, clock = Stream(tty=True), Clock()

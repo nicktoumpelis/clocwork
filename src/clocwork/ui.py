@@ -366,10 +366,10 @@ class Terminal(Reporter):
         started, ok = self.clock(), False
         self.redraw()
         stop = threading.Event()
-        if self.tick:
-            self.ticker = threading.Thread(target=self.spin, args=(stop,), name="clocwork-spinner", daemon=True)
-            self.ticker.start()
         try:
+            if self.tick:
+                self.ticker = threading.Thread(target=self.spin, args=(stop,), name="clocwork-spinner", daemon=True)
+                self.ticker.start()
             yield
             ok = True
         finally:
@@ -412,8 +412,6 @@ class Terminal(Reporter):
     def progress(self, done, total, elapsed):
         if self.label is None or not total:
             return
-        if done < total and self.drawn is not None and self.clock() - self.drawn < self.FRAME:
-            return
         left = (total - done) * elapsed / done if done else 0.0
         count = f"{done:,}/{total:,}{self.sep}{duration(elapsed)}{self.sep}~{duration(left)} left"
         cells = min(30, self.width - 50)
@@ -422,6 +420,10 @@ class Terminal(Reporter):
             self.state = (f"{head}{tail}  {count}", f"{self.paint(head, 'green')}{self.paint(tail, 'dim')}  {count}")
         else:
             self.state = (count, count)
+        # The state is always kept, so a throttled call still reaches the
+        # next frame, the ticker's or the next unthrottled call's.
+        if done < total and self.drawn is not None and self.clock() - self.drawn < self.FRAME:
+            return
         self.redraw()
 
     def finish(self, path=None):
