@@ -1,4 +1,6 @@
 import re
+import threading
+import time
 import unittest
 
 from clocwork import ui
@@ -338,6 +340,36 @@ class TestTerminal(unittest.TestCase):
         cross = next(i for i, l in enumerate(visible) if "✗" in l)
         self.assertIn("3 commits could not be measured by cloc", visible[cross + 1])
 
+    def test_the_spinner_turns_while_a_phase_reports_nothing(self):
+        out = Stream(tty=True)
+        report = ui.Terminal(out, tick=0.01)
+        with report.phase("Tokens", 1, 3):
+            frames, deadline = set(), time.monotonic() + 5
+            while len(frames) < 3 and time.monotonic() < deadline:
+                frames = {draw[:1] for draw in ANSI.sub("", out.getvalue()).split("\r")[1:]
+                          if "Tokens" in draw}
+                time.sleep(0.005)
+        self.assertGreaterEqual(len(frames), 3, out.getvalue())
+
+    def test_the_spinner_stops_when_its_phase_ends(self):
+        out = Stream(tty=True)
+        report = ui.Terminal(out, tick=0.01)
+        with report.phase("Tokens", 1, 3):
+            time.sleep(0.03)
+        after = out.getvalue()
+        time.sleep(0.05)
+        self.assertEqual(out.getvalue(), after)
+        self.assertTrue(after.endswith("\n"))
+        self.assertEqual([t for t in threading.enumerate() if t.name == "clocwork-spinner"], [])
+
+    def test_no_ticker_without_a_tick(self):
+        out = Stream(tty=True)
+        report = ui.Terminal(out, clock=Clock())
+        with report.phase("Tokens", 1, 3):
+            drawn = out.getvalue()
+            time.sleep(0.05)
+            self.assertEqual(out.getvalue(), drawn)
+
     def test_a_live_line_never_exceeds_the_width(self):
         out, clock = Stream(tty=True), Clock()
         report = ui.Terminal(out, width=40, clock=clock)
@@ -376,6 +408,7 @@ class TestQuietAndChoose(unittest.TestCase):
         self.assertTrue(ui.choose(False, True, tty, {}).verbose)
         self.assertFalse(ui.choose(False, False, Stream(tty=True, encoding="cp1252"), {}).unicode)
         self.assertTrue(ui.choose(False, False, tty, {}).unicode)
+        self.assertEqual(ui.choose(False, False, tty, {}).tick, ui.Terminal.FRAME)   # a real terminal spins
 
     def test_errors_reach_stderr_at_every_level(self):
         from contextlib import redirect_stderr
