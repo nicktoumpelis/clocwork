@@ -458,6 +458,7 @@ class TestRename(unittest.TestCase):
         self.assertEqual((ident["repo_path"], ident["repo_name"], was), (renamed, "renamed", self.repo))
 
     def test_a_different_root_is_still_refused(self):
+        shutil.rmtree(self.repo)       # its recorded path is gone: only the root tells them apart
         other = os.path.join(self.root, "other")
         os.makedirs(other)
         fx.make_polyglot_repo(other)
@@ -576,6 +577,27 @@ class TestRename(unittest.TestCase):
             paths.claim_workspace(os.path.join(self.root, "renamed-stats"), renamed, "0.1.0")
         self.assertIn(self.ws, str(ctx.exception))
         self.assertNotIn(broken, str(ctx.exception))
+
+    def test_a_repository_that_absorbed_another_is_not_it_renamed(self):
+        # Its roots include the absorbed repository's, but are not the same set.
+        mono = os.path.join(self.root, "mono")
+        os.makedirs(mono)
+        fx.make_polyglot_repo(mono)
+        fx._git(mono, "pull", "-q", "--no-rebase", "--no-edit", "--allow-unrelated-histories", self.repo, "main")
+        self.assertEqual(len(paths.repo_roots(mono)), 2)
+        shutil.rmtree(self.repo)
+        with self.assertRaises(paths.WorkspaceMismatch):
+            paths.claim_workspace(self.ws, mono, "0.1.0")
+        ident, was = paths.claim_workspace(os.path.join(self.root, "mono-stats"), mono, "0.1.0")
+        self.assertEqual((ident["repo_path"], was), (mono, None))
+
+    def test_a_workspace_named_with_o_elsewhere_is_made(self):
+        # The search guards the default workspace only: -o elsewhere is a choice.
+        renamed = self.rename()
+        chosen = os.path.join(self.root, "chosen")
+        ident, was = paths.claim_workspace(chosen, renamed, "0.1.0")
+        self.assertEqual((ident["repo_path"], was), (renamed, None))
+        self.assertTrue(os.path.exists(os.path.join(chosen, paths.IDENTITY_FILE)))
 
     def test_an_up_to_date_workspace_is_not_rewritten(self):
         paths.claim_workspace(self.ws, self.repo, "0.1.0")

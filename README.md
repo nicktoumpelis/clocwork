@@ -189,21 +189,25 @@ run the target repository is compared against it, by remote URL first and
 absolute path second, and a mismatch is refused with an error naming both
 repositories, so no ordinary mistake can overwrite one repository's token
 archive with another's. The exception is a repository that was renamed: its
-remote, its folder or both differ, but its root commit, which
-`clocwork.json` records, is the one the workspace was made for. That
+remote, its folder or both differ, but its root commits, which
+`clocwork.json` records, are the ones the workspace was made for (the same
+set: a repository that absorbed another's history is not it renamed). That
 workspace is the repository's own: the run takes over its new remote, path
 and name, and says so. A workspace from before root commits were recorded
-takes it from the first commit in `full_commit_data.json`; one with neither
-is refused as before. A fork shares its root commit too, so pointing `-o` at
-a fork's workspace is accepted the same way. Rename the workspace with the
-repository (`foo-stats` to `bar-stats`), or pass `-o` with the old one: a run
-whose workspace does not exist yet stops, naming the old one, when a sibling
-`*-stats` workspace has the same root commit and its recorded repository
+goes by the first commit in `full_commit_data.json` instead; one with neither
+is refused as before. A fork shares its root commit too, and nothing
+offline tells it from a rename: once the checkout a fork's workspace records
+is gone, pointing `-o` at that workspace is accepted the same way. Rename the
+workspace with the repository (`foo-stats` to `bar-stats`), or pass `-o`
+with the old one: a run whose default workspace does not exist yet stops,
+naming the old one, when a sibling
+`*-stats` workspace has the same root commits and its recorded repository
 path is gone, or is this repository's. A repository that moved keeps its
 name and has its recorded path updated. The recorded path follows only a
 repository whose old path is gone: a second clone or a linked worktree run
 against the workspace with `-o` leaves it as it is (and, with no remote to
-compare, is refused as before). It also keeps `session_paths`: the directories the
+compare, is refused as before). A workspace named elsewhere with `-o` is made
+as asked. It also keeps `session_paths`: the directories the
 repository's agent sessions can have run in, each with the UTC days it
 belonged to the repository. They are its current path, open-ended (run
 from a linked worktree, the main checkout too), and every linked worktree
@@ -220,9 +224,11 @@ Sessions in those directories on those days count (see Claude Code below).
 
 The `cloc` cache lives outside the workspace, in
 `$XDG_CACHE_HOME/clocwork/<name>-<hash>/` or `~/.cache/clocwork/`, keyed by
-the repository's absolute path. A repository whose path changed takes a copy
-of the newest cache of an earlier path it had (one in `session_paths`) on its
-first full run there, rather than measuring its whole history again. It
+the repository's absolute path. A checkout with no cache of its own (the
+repository at a new path after a move or rename, a linked worktree, or a
+second clone run with `-o`) takes a copy of the newest cache of another path
+in `session_paths` on its first full run, rather than measuring the whole
+history again. It
 holds per-file rows rather than
 per-language totals, so changing the language table or the test-path rules
 below re-reads the cache instead of re-running `cloc`.

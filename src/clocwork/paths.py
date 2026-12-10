@@ -229,6 +229,17 @@ def recorded_roots(workspace, ident):
     return [first] if isinstance(first, str) and first else []
 
 
+def _shares_roots(workspace, ident, roots):
+    """Whether a workspace was made for a repository with these root commits.
+    Recorded roots must be the same set: a repository that absorbed another
+    one's history has its roots and more, and is not it renamed. The one
+    commit an older workspace's data offers need only be among them."""
+    recorded = _roots(ident.get("repo_roots"))
+    if recorded:
+        return set(recorded) == set(roots)
+    return bool(set(recorded_roots(workspace, ident)) & set(roots))
+
+
 def read_identity(workspace):
     path = os.path.join(workspace, IDENTITY_FILE)
     if not os.path.exists(path):
@@ -409,7 +420,7 @@ def find_old_workspace(workspace, repo):
         if not isinstance(old, str) or (old != here and os.path.exists(old)):
             continue
         roots = repo_roots(repo) if roots is None else roots
-        if set(recorded_roots(candidate, ident)) & set(roots):
+        if _shares_roots(candidate, ident, roots):
             return candidate
     return None
 
@@ -422,8 +433,8 @@ def claim_workspace(workspace, repo, version):
     regenerated, so no ordinary mistake may overwrite it with another
     repository's data. The remote URL is compared first, the absolute path
     only when there is no remote. When they differ but the repository's root
-    commit is one the workspace recorded (recorded_roots), and the recorded
-    path is this one or gone, it is the same repository renamed: its remote,
+    commits are the workspace's (_shares_roots), and the recorded path is
+    this one or gone, it is the same repository renamed: its remote,
     path and name are taken over, and renamed_from is the old remote (the
     old path when either side has none). Otherwise renamed_from is None.
 
@@ -437,14 +448,18 @@ def claim_workspace(workspace, repo, version):
     commits are recorded whenever they are missing, so a later rename is
     recognised even in a workspace with no full run's data.
 
-    A workspace not made yet is refused when the repository left one behind
-    under its old name (find_old_workspace): an empty one beside it would
-    lose the token archive's history.
+    The default workspace, not made yet, is refused when the repository left
+    one behind under its old name (find_old_workspace): an empty one beside
+    it would lose the token archive's history. A workspace named elsewhere
+    with -o is made as asked.
     """
     current = identity(repo, version)
     existing = read_identity(workspace)
     if existing is None:
-        old = find_old_workspace(workspace, repo)
+        # Only the default workspace: a workspace named elsewhere with -o is
+        # a choice, and the old one, if any, is left as it is.
+        default = os.path.realpath(default_workspace(current["repo_path"]))
+        old = find_old_workspace(workspace, repo) if os.path.realpath(workspace) == default else None
         if old:
             raise WorkspaceMismatch(
                 f"{old} holds this repository's data from before it was renamed. "
@@ -460,7 +475,7 @@ def claim_workspace(workspace, repo, version):
     moved = old != current["repo_path"] and not (isinstance(old, str) and os.path.exists(old))
     if not _same(existing, current):
         roots = repo_roots(repo)
-        if (old != current["repo_path"] and not moved) or not set(recorded_roots(workspace, existing)) & set(roots):
+        if (old != current["repo_path"] and not moved) or not _shares_roots(workspace, existing, roots):
             theirs = existing.get("repo_remote") or existing.get("repo_path")
             ours = current["repo_remote"] or current["repo_path"]
             raise WorkspaceMismatch(
