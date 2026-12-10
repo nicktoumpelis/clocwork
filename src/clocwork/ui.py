@@ -19,6 +19,7 @@ import os
 import shutil
 import sys
 import textwrap
+import threading
 import time
 from collections import namedtuple
 
@@ -282,15 +283,19 @@ class Plain(Reporter):
 
 class Terminal(Reporter):
     """Colour, glyphs and a live line, for a TTY. A phase's warnings and
-    details are held until its line is finished, so they print under it."""
+    details are held until its line is finished, so they print under it.
+    With a `tick`, a background thread redraws the live line that often, so
+    the spinner turns in a phase that reports no progress; every draw holds
+    `lock`, so a frame never lands inside another line."""
 
     GLYPHS = {True: {"ok": "✓", "fail": "✗", "warn": "⚠", "open": "→", "sep": "·", "spin": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"},
               False: {"ok": "+", "fail": "x", "warn": "!", "open": ">", "sep": "-", "spin": "|/-\\"}}
     SGR = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "cyan": "36"}
     FRAME = 0.1    # seconds between redraws of the live line
 
-    def __init__(self, stream, verbose=False, unicode=True, width=80, clock=time.monotonic):
+    def __init__(self, stream, verbose=False, unicode=True, width=80, clock=time.monotonic, tick=None):
         super().__init__()
+        self.tick, self.lock, self.ticker = tick, threading.RLock(), None
         self.stream, self.verbose, self.unicode, self.width, self.clock = stream, verbose, unicode, width, clock
         self.g = self.GLYPHS[unicode]
         self.sep = f" {self.g['sep']} "
@@ -305,13 +310,15 @@ class Terminal(Reporter):
         self.stream.flush()
 
     def clear(self):
-        if self.live:
-            self.write("\r\x1b[2K")
-            self.live = False
+        with self.lock:
+            if self.live:
+                self.write("\r\x1b[2K")
+                self.live = False
 
     def line(self, text=""):
-        self.clear()
-        self.write(text + "\n")
+        with self.lock:
+            self.clear()
+            self.write(text + "\n")
 
     def emit(self, lines):
         if self.label is not None:
@@ -321,17 +328,30 @@ class Terminal(Reporter):
                 self.line(text)
 
     def redraw(self):
-        frames = self.g["spin"]
-        self.frame += 1
-        spin, name = frames[self.frame % len(frames)], f"{self.label:<{LABEL_WIDTH}}"
-        visible, styled = self.state
-        plain = f"{spin} {name} {visible}"
-        if len(plain) >= self.width:
-            text = plain[:self.width - 1]           # a cut line loses its styling
-        else:
-            text = f"{self.paint(spin, 'cyan')} {self.paint(name, 'bold')} {styled}"
-        self.write("\r\x1b[2K" + text)
-        self.live, self.drawn = True, self.clock()
+        with self.lock:
+            frames = self.g["spin"]
+            self.frame += 1
+            spin, name = frames[self.frame % len(frames)], f"{self.label:<{LABEL_WIDTH}}"
+            visible, styled = self.state
+            plain = f"{spin} {name} {visible}"
+            if len(plain) >= self.width:
+                text = plain[:self.width - 1]           # a cut line loses its styling
+            else:
+                text = f"{self.paint(spin, 'cyan')} {self.paint(name, 'bold')} {styled}"
+            self.write("\r\x1b[2K" + text)
+            self.live, self.drawn = True, self.clock()
+
+    def spin(self, stop):
+        """The ticker: a frame every `tick` unless progress drew one lately.
+        It ends quietly if the stream fails; the main thread will see that."""
+        while not stop.wait(self.tick):
+            with self.lock:
+                if self.label is None or self.clock() - self.drawn < self.tick / 2:
+                    continue
+                try:
+                    self.redraw()
+                except (OSError, ValueError):
+                    return
 
     def header(self, name, workspace, config=None):
         self.line(f"{self.paint('clocwork', 'bold')} {__version__}{self.sep}{self.paint(name, 'bold')} "
@@ -345,10 +365,19 @@ class Terminal(Reporter):
         self.label, self.result, self.after, self.state = label, None, [], ("", "")
         started, ok = self.clock(), False
         self.redraw()
+        stop = threading.Event()
         try:
+            if self.tick:
+                ticker = threading.Thread(target=self.spin, args=(stop,), name="clocwork-spinner", daemon=True)
+                ticker.start()
+                self.ticker = ticker        # only a started thread is joined
             yield
             ok = True
         finally:
+            stop.set()
+            if self.ticker is not None:
+                self.ticker.join()
+                self.ticker = None
             elapsed = duration(self.clock() - started)
             text, more = self.result or ("", ())
             mark = self.paint(self.g["ok"], "green") if ok else self.paint(self.g["fail"], "red")
@@ -384,8 +413,6 @@ class Terminal(Reporter):
     def progress(self, done, total, elapsed):
         if self.label is None or not total:
             return
-        if done < total and self.drawn is not None and self.clock() - self.drawn < self.FRAME:
-            return
         left = (total - done) * elapsed / done if done else 0.0
         count = f"{done:,}/{total:,}{self.sep}{duration(elapsed)}{self.sep}~{duration(left)} left"
         cells = min(30, self.width - 50)
@@ -394,6 +421,10 @@ class Terminal(Reporter):
             self.state = (f"{head}{tail}  {count}", f"{self.paint(head, 'green')}{self.paint(tail, 'dim')}  {count}")
         else:
             self.state = (count, count)
+        # The state is always kept, so a throttled call still reaches the
+        # next frame, the ticker's or the next unthrottled call's.
+        if done < total and self.drawn is not None and self.clock() - self.drawn < self.FRAME:
+            return
         self.redraw()
 
     def finish(self, path=None):
@@ -448,5 +479,5 @@ def choose(quiet=False, verbose=False, stream=None, environ=None):
     if isatty and isatty() and not environ.get("NO_COLOR") and environ.get("TERM") != "dumb":
         encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "").replace("_", "")
         return Terminal(stream, verbose, unicode=encoding == "utf8",
-                        width=shutil.get_terminal_size((80, 24)).columns)
+                        width=shutil.get_terminal_size((80, 24)).columns, tick=Terminal.FRAME)
     return Plain(stream, verbose)

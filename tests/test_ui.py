@@ -1,4 +1,6 @@
 import re
+import threading
+import time
 import unittest
 
 from clocwork import ui
@@ -338,6 +340,56 @@ class TestTerminal(unittest.TestCase):
         cross = next(i for i, l in enumerate(visible) if "✗" in l)
         self.assertIn("3 commits could not be measured by cloc", visible[cross + 1])
 
+    def test_the_spinner_turns_while_a_phase_reports_nothing(self):
+        out = Stream(tty=True)
+        report = ui.Terminal(out, tick=0.01)
+        with report.phase("Tokens", 1, 3):
+            frames, deadline = set(), time.monotonic() + 5
+            while len(frames) < 3 and time.monotonic() < deadline:
+                frames = {draw[:1] for draw in ANSI.sub("", out.getvalue()).split("\r")[1:]
+                          if "Tokens" in draw}
+                time.sleep(0.005)
+        self.assertGreaterEqual(len(frames), 3, out.getvalue())
+
+    def test_the_spinner_stops_when_its_phase_ends(self):
+        out = Stream(tty=True)
+        report = ui.Terminal(out, tick=0.01)
+        with report.phase("Tokens", 1, 3):
+            time.sleep(0.03)
+        after = out.getvalue()
+        time.sleep(0.05)
+        self.assertEqual(out.getvalue(), after)
+        self.assertEqual([t for t in threading.enumerate() if t.name == "clocwork-spinner"], [])
+
+    def test_a_ticker_that_cannot_start_does_not_hide_why(self):
+        from unittest import mock
+        out = Stream(tty=True)
+        report = ui.Terminal(out, tick=0.01)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaisesRegex(RuntimeError, "can't start new thread"):
+                with report.phase("Tokens", 1, 3):
+                    pass
+        self.assertIn("✗", out.getvalue())
+        self.assertIsNone(report.label)
+        self.assertIsNone(report.ticker)
+
+    def test_no_ticker_without_a_tick(self):
+        report = ui.Terminal(Stream(tty=True), clock=Clock())
+        with report.phase("Tokens", 1, 3):
+            self.assertEqual([t for t in threading.enumerate() if t.name == "clocwork-spinner"], [])
+
+    def test_a_throttled_progress_call_still_reaches_the_next_frame(self):
+        # The ticker redraws every frame, so progress is nearly always inside
+        # the throttle window; the count it brings must still be drawn.
+        out, clock = Stream(tty=True), Clock()
+        report = ui.Terminal(out, clock=clock)
+        with report.phase("History", 2, 3):
+            report.progress(1, 100, 0.1)
+            clock.now += 0.05
+            report.progress(2, 100, 0.15)      # inside the window: not drawn now
+            report.redraw()                    # the ticker's next frame
+            self.assertIn("2/100", out.getvalue().split("\r\x1b[2K")[-1])
+
     def test_a_live_line_never_exceeds_the_width(self):
         out, clock = Stream(tty=True), Clock()
         report = ui.Terminal(out, width=40, clock=clock)
@@ -376,6 +428,7 @@ class TestQuietAndChoose(unittest.TestCase):
         self.assertTrue(ui.choose(False, True, tty, {}).verbose)
         self.assertFalse(ui.choose(False, False, Stream(tty=True, encoding="cp1252"), {}).unicode)
         self.assertTrue(ui.choose(False, False, tty, {}).unicode)
+        self.assertEqual(ui.choose(False, False, tty, {}).tick, ui.Terminal.FRAME)   # a real terminal spins
 
     def test_errors_reach_stderr_at_every_level(self):
         from contextlib import redirect_stderr
