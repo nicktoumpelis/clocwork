@@ -13,16 +13,18 @@ All notable changes to clocwork are recorded here. The format follows
 - A renamed repository keeps its workspace. A run against a workspace whose
   `clocwork.json` names another remote, or another path when there is no
   remote, was refused; it is now accepted when the repository's root commits
-  are the ones the workspace was made for. They must be the same set, so a
-  repository that absorbed another's history is still refused. The run
-  records the new remote, path and name in `clocwork.json` and says so under
-  the header: `renamed from <old remote or path>; the workspace now follows
-  it under its new name`. `clocwork.json` records the root commits from this
-  release on. A workspace made before goes by the first commit in its
-  `full_commit_data.json` instead, and one with neither is refused as
-  before. A fork shares its root commit too, and nothing offline tells it
-  from a rename: once the checkout a fork's workspace records is gone,
-  pointing `-o` at that workspace is accepted the same way.
+  are the ones the workspace was made for, and the path the workspace
+  records is this checkout's or no longer exists. The run records the new
+  remote, path and name in `clocwork.json` and says so under the header:
+  `renamed from <old remote or path>; the workspace now follows it under its
+  new name`. `clocwork.json` records the root commits from this release on,
+  and recorded roots must be the same set, so a repository that absorbed
+  another's history is refused. A workspace made before goes by the first
+  commit in its `full_commit_data.json` instead, which need only be among
+  the repository's root commits, until a run records them; one with neither
+  is refused as before. A fork shares its root commit too, and nothing
+  offline tells it from a rename: once the checkout a fork's workspace
+  records is gone, pointing `-o` at that workspace is accepted the same way.
 
 - A run whose default workspace does not exist yet stops with an error,
   rather than starting an empty workspace, when a sibling `*-stats`
@@ -37,8 +39,8 @@ All notable changes to clocwork are recorded here. The format follows
   move or rename, a linked worktree, or a second clone run with `-o`. The
   rows are keyed by commit and file content, not by path, so the copy is
   right as it is. It happens on the first run that measures (`clocwork
-  tokens` and `clocwork render` do not), which says `carried over from
-  <directory>`.
+  tokens` and `clocwork render` do not); with `-v`, that run says `carried
+  over from <directory>`.
 
 ### Changed
 
