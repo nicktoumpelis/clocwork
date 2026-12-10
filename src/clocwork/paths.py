@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -129,6 +130,31 @@ def cache_path(repo, override=None, env=os.environ):
     return os.path.join(cache_root(override, env), cache_key(repo), "cloc_cache.json")
 
 
+def carry_cache(repo, earlier, override=None, env=os.environ):
+    """Give a repository whose path changed the cache of an earlier path.
+
+    The cache directory is keyed by path, but its rows are keyed by content
+    (a commit's hash; a blob and its path), so any earlier path's cache is
+    right for the repository at its new one. When the new path has no cache,
+    the earlier path (from `earlier`) whose cloc cache was written last is
+    copied whole, and that directory returned; else None. Copied, not
+    moved: the earlier path may still be a clone of its own.
+    """
+    target = os.path.dirname(cache_path(repo, override, env))
+    if os.path.exists(target):
+        return None
+    found = []
+    for path in earlier:
+        cache = cache_path(path, override, env)
+        if os.path.dirname(cache) != target and os.path.isfile(cache):
+            found.append((os.stat(cache).st_mtime, os.path.dirname(cache)))
+    if not found:
+        return None
+    source = max(found)[1]
+    shutil.copytree(source, target)
+    return source
+
+
 def parse_remote(remote):
     """(host, path) from a git remote in scp or URL form, or None.
 
@@ -170,6 +196,48 @@ def identity(repo, version):
         "repo_name": os.path.basename(repo),
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+
+
+def repo_roots(repo):
+    """The full hashes of the commits HEAD's history starts from, sorted;
+    [] for a repository with no commits. A rename of the folder or the
+    remote leaves them as they are, so they tell a renamed repository from
+    another one. A fork shares them too: nothing offline tells it apart."""
+    code, out = _git(repo, "rev-list", "--max-parents=0", "HEAD")
+    return sorted(out.split()) if code == 0 else []
+
+
+def _roots(value):
+    """`value` when it is a non-empty list of strings, else None."""
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return value
+    return None
+
+
+def recorded_roots(workspace, ident):
+    """The root commits a workspace was made for: those its identity
+    records, or, for a workspace from before they were recorded, the first
+    commit its last full run analysed; [] when it has neither."""
+    roots = _roots(ident.get("repo_roots"))
+    if roots:
+        return roots
+    try:
+        with open(os.path.join(workspace, "full_commit_data.json"), encoding="utf-8") as f:
+            first = json.load(f)["commits"][0]["full_hash"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return []
+    return [first] if isinstance(first, str) and first else []
+
+
+def _shares_roots(workspace, ident, roots):
+    """Whether a workspace was made for a repository with these root commits.
+    Recorded roots must be the same set: a repository that absorbed another
+    one's history has its roots and more, and is not it renamed. The one
+    commit an older workspace's data offers need only be among them."""
+    recorded = _roots(ident.get("repo_roots"))
+    if recorded:
+        return set(recorded) == set(roots)
+    return bool(set(recorded_roots(workspace, ident)) & set(roots))
 
 
 def read_identity(workspace):
@@ -326,26 +394,112 @@ def remember_session_paths(workspace, repo, today=None):
     return entries
 
 
-def check_identity(workspace, repo, version):
-    """Refuse to run a workspace against a repository other than its own.
+def find_old_workspace(workspace, repo):
+    """A sibling `*-stats` workspace this repository left behind when it was
+    renamed, or None: one whose recorded root commit is this repository's,
+    and whose recorded repository path is gone or is this one (a run with
+    -o has already moved it here). A workspace whose repository is still on
+    disk elsewhere belongs to that checkout (the main one, when `repo` is a
+    linked worktree or a second clone), so it is never named. One that
+    cannot be read is skipped."""
+    parent = os.path.dirname(os.path.realpath(repo))
+    try:
+        names = sorted(os.listdir(parent))
+    except OSError:
+        return None
+    here, target, roots = os.path.realpath(repo), os.path.realpath(workspace), None
+    for name in names:
+        candidate = os.path.join(parent, name)
+        if not name.endswith("-stats") or not os.path.isdir(candidate) or os.path.realpath(candidate) == target:
+            continue
+        try:
+            ident = read_identity(candidate)
+        except (WorkspaceMismatch, OSError):
+            continue
+        old = ident.get("repo_path") if ident else None
+        if not isinstance(old, str) or (old != here and os.path.exists(old)):
+            continue
+        roots = repo_roots(repo) if roots is None else roots
+        if _shares_roots(candidate, ident, roots):
+            return candidate
+    return None
+
+
+def claim_workspace(workspace, repo, version):
+    """Refuse to run a workspace against a repository other than its own,
+    and keep its identity current: (identity as stored, renamed_from).
 
     The workspace holds token_usage.json, the one file that cannot be
     regenerated, so no ordinary mistake may overwrite it with another
     repository's data. The remote URL is compared first, the absolute path
-    only when there is no remote.
+    only when there is no remote. When they differ but the repository's root
+    commits are the workspace's (_shares_roots), and the recorded path is
+    this one or gone, it is the same repository renamed: its remote,
+    path and name are taken over, and renamed_from is the old remote (the
+    old path when either side has none). Otherwise renamed_from is None.
+
+    The recorded path follows the repository only when it is gone: a second
+    clone or a linked worktree run against the workspace with -o leaves it
+    as it is, since the checkout it names is still there. A repository that
+    moved under its own name keeps it; one whose folder was renamed takes
+    the new name, and renamed_from is the old path if not already set. The
+    old path is first put in `session_paths` when the workspace has no list
+    yet, since remember_session_paths starts one from repo_path. The root
+    commits are recorded whenever they are missing, so a later rename is
+    recognised even in a workspace with no full run's data.
+
+    The default workspace, not made yet, is refused when the repository left
+    one behind under its old name (find_old_workspace): an empty one beside
+    it would lose the token archive's history. A workspace named elsewhere
+    with -o is made as asked.
     """
     current = identity(repo, version)
     existing = read_identity(workspace)
     if existing is None:
+        # Only the default workspace: a workspace named elsewhere with -o is
+        # a choice, and the old one, if any, is left as it is.
+        default = os.path.realpath(default_workspace(current["repo_path"]))
+        old = find_old_workspace(workspace, repo) if os.path.realpath(workspace) == default else None
+        if old:
+            raise WorkspaceMismatch(
+                f"{old} holds this repository's data from before it was renamed. "
+                f"Rename it to {workspace}, or pass -o {old}.")
+        roots = repo_roots(repo)
+        if roots:
+            current["repo_roots"] = roots
         os.makedirs(workspace, exist_ok=True)
-        with open(os.path.join(workspace, IDENTITY_FILE), "w", encoding="utf-8") as f:
-            json.dump(current, f, indent=2)
-            f.write("\n")
-        return current
+        _write_identity(workspace, current)
+        return current, None
+    ident, renamed_from, roots = dict(existing), None, None
+    old = existing.get("repo_path")
+    moved = old != current["repo_path"] and not (isinstance(old, str) and os.path.exists(old))
     if not _same(existing, current):
-        theirs = existing.get("repo_remote") or existing.get("repo_path")
-        ours = current["repo_remote"] or current["repo_path"]
-        raise WorkspaceMismatch(
-            f"{workspace} holds data for {theirs}, not {ours}. "
-            f"Pass -o DIR to use a different workspace.")
-    return existing
+        roots = repo_roots(repo)
+        if (old != current["repo_path"] and not moved) or not _shares_roots(workspace, existing, roots):
+            theirs = existing.get("repo_remote") or existing.get("repo_path")
+            ours = current["repo_remote"] or current["repo_path"]
+            raise WorkspaceMismatch(
+                f"{workspace} holds data for {theirs}, not {ours}. "
+                f"Pass -o DIR to use a different workspace.")
+        both = existing.get("repo_remote") and current["repo_remote"]
+        renamed_from = existing["repo_remote"] if both else existing.get("repo_path")
+        ident.update(repo_remote=current["repo_remote"], repo_name=current["repo_name"])
+    if moved:
+        if not isinstance(ident.get("session_paths"), list) and isinstance(old, str) and os.path.isabs(old):
+            ident["session_paths"] = [{"path": old, "since": None, "until": None}]
+        ident["repo_path"] = current["repo_path"]
+        if ident.get("repo_name") != current["repo_name"]:
+            ident["repo_name"] = current["repo_name"]
+            renamed_from = renamed_from or old
+    if not _roots(ident.get("repo_roots")):
+        roots = repo_roots(repo) if roots is None else roots
+        if roots:
+            ident["repo_roots"] = roots
+    if ident != existing:
+        _write_identity(workspace, ident)
+    return ident, renamed_from
+
+
+def check_identity(workspace, repo, version):
+    """claim_workspace's identity alone."""
+    return claim_workspace(workspace, repo, version)[0]

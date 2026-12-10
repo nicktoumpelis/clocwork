@@ -112,12 +112,19 @@ def cmd_render(args, report):
     _open(html, args.no_open)
 
 
+def _renamed(report, was):
+    """Say, after the header, that the workspace followed its repository's rename."""
+    if was:
+        report.warn(f"renamed from {was}; the workspace now follows it under its new name")
+
+
 def cmd_tokens(args, report, homes):
     repo = paths.find_repo(args.repo or os.getcwd())
     ws = _workspace_for(args, repo)
-    ident = paths.check_identity(ws, repo, __version__)
+    ident, was = paths.claim_workspace(ws, repo, __version__)
     session_paths = paths.remember_session_paths(ws, repo)
     report.header(ident["repo_name"], ws)
+    _renamed(report, was)
     with report.phase("Tokens", 1, 1):
         tokens.archive(repo, os.path.join(ws, "token_usage.json"), sources.SOURCES, homes=homes, report=report,
                        session_paths=session_paths)
@@ -128,12 +135,18 @@ def cmd_run(args, report, homes):
     cloc.require_cloc()
     repo = paths.find_repo(args.repo or os.getcwd())
     ws = _workspace_for(args, repo)
-    ident = paths.check_identity(ws, repo, __version__)
+    ident, was = paths.claim_workspace(ws, repo, __version__)
     # Recorded on every run, --no-tokens included, so a worktree a run saw
     # is remembered even if the next token scan comes after it is removed.
     session_paths = paths.remember_session_paths(ws, repo)
     conf = config.load(args.config, ws, repo)
     report.header(ident["repo_name"], ws, conf.source)
+    _renamed(report, was)
+    # A repository whose path changed (moved or renamed) takes an earlier
+    # path's cache rather than measuring its whole history again.
+    came = paths.carry_cache(repo, [e["path"] for e in session_paths], args.cache_dir)
+    if came:
+        report.detail("cache", f"carried over from {came}")
     archive = os.path.join(ws, "token_usage.json")
     with report.phase("Tokens", 1, 3):
         if args.no_tokens:
