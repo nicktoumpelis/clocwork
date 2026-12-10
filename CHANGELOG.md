@@ -6,6 +6,50 @@ All notable changes to clocwork are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+### Added
+
+- A renamed repository keeps its workspace. A run against a workspace whose
+  `clocwork.json` names another remote, or another path when there is no
+  remote, was refused; it is now accepted when the repository's root commits
+  are the ones the workspace was made for, and the path the workspace
+  records is this checkout's or no longer exists. The run records the new
+  remote, path and name in `clocwork.json` and says so under the header:
+  `renamed from <old remote or path>; the workspace now follows it under its
+  new name`. `clocwork.json` records the root commits from this release on,
+  and recorded roots must be the same set, so a repository that absorbed
+  another's history is refused. A workspace made before goes by the first
+  commit in its `full_commit_data.json` instead, which need only be among
+  the repository's root commits, until a run records them; one with neither
+  is refused as before. A fork shares its root commit too, and nothing
+  offline tells it from a rename: once the checkout a fork's workspace
+  records is gone, pointing `-o` at that workspace is accepted the same way.
+
+- A run whose default workspace does not exist yet stops with an error,
+  rather than starting an empty workspace, when a sibling `*-stats`
+  workspace has the same root commits and its recorded repository path is
+  gone, or is this repository's. The error names the old workspace: rename
+  it with the repository (`foo-stats` to `bar-stats`), or pass `-o` with it.
+  A workspace named elsewhere with `-o` is made as asked.
+
+- A checkout with no `cloc` cache of its own takes a copy of the cache of
+  another path in `session_paths`, the one written last, rather than
+  measuring the whole history again: the repository at a new path after a
+  move or rename, a linked worktree, or a second clone run with `-o`. The
+  rows are keyed by commit and file content, not by path, so the copy is
+  right as it is. It happens on the first run that measures (`clocwork
+  tokens` and `clocwork render` do not); with `-v`, that run says `carried
+  over from <directory>`.
+
+### Changed
+
+- A repository that moved has its recorded path in `clocwork.json` updated,
+  and its name too when its folder's name changed; before, the workspace
+  kept the path and name it was made with. The recorded path follows only a
+  repository whose old path is gone: a second clone or a linked worktree run
+  against the workspace with `-o` leaves it as it is.
+
 ## [0.5.1] - 2026-11-30
 
 ### Changed
@@ -529,7 +573,8 @@ First public release.
 - Every number, date and unit on the page is formatted for a region locale.
 - A `clocwork(1)` manual page.
 
-[Unreleased]: https://github.com/nicktoumpelis/clocwork/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/nicktoumpelis/clocwork/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/nicktoumpelis/clocwork/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/nicktoumpelis/clocwork/compare/v0.3.0...v0.4.0
