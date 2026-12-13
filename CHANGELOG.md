@@ -6,6 +6,15 @@ All notable changes to clocwork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A damaged token archive is refused with the one-line error the other
+  damaged archives already get, instead of a traceback. That covers a
+  `days` value or a day that is not a record, a version 3 record with no
+  `models`, and a commit entry with no `at` or no `models`. The file is
+  left as it was. An OpenCode record whose time is out of range is left
+  off the archive, and the session's other records are still archived.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

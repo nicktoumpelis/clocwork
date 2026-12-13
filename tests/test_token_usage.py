@@ -1,13 +1,16 @@
 import copy
 import errno
+import io
 import json
 import os
 import tempfile
 import types
 import unittest
+from contextlib import redirect_stderr
+from datetime import datetime, timezone
 from unittest import mock
 
-from clocwork import paths
+from clocwork import cli, paths
 from clocwork import sources as src
 from clocwork import tokens as tu
 from clocwork import ui
@@ -870,6 +873,16 @@ class TestCounters(unittest.TestCase):
         for bad in (None, 5, "", "yesterday"):
             self.assertIsNone(tu.epoch(bad))
 
+    def test_day_ms_is_empty_when_the_timestamp_is_out_of_range(self):
+        # OpenCode calls day_ms on every record. A stamp datetime cannot place
+        # must be no day, as zero already is, or that one record stops the scan.
+        ms = 1_700_000_000_000
+        placed = datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+        self.assertEqual(tu.day_ms(ms), placed)
+        self.assertEqual(tu.day_ms(10 ** 30), "")
+        self.assertEqual(tu.day_ms(0), "")
+        self.assertEqual(tu.day_ms(-5), "")
+
     def test_a_model_that_is_not_a_name_is_recorded_as_unknown(self):
         days = {}
         for model in (["gpt-5.5"], {"name": "gpt-5.5"}, 5, ""):
@@ -936,6 +949,148 @@ class TestCounters(unittest.TestCase):
         self.assertEqual(a["d"]["models"]["m"]["high"],
                          {"turns": 2, "input": 2, "output": 4, "cache_read": 6, "cache_write": 8, "write_5m": 3})
         self.assertEqual((a["d"]["turns"], a["e"]["turns"], a["e"]["models"]["n"]["unrecorded"]["turns"]), (2, 5, 5))
+
+
+# Counters at the top and no models: the shape a version 2 record has, which a
+# version 3 archive does not.
+_BARE = {"turns": 1, "input": 1, "output": 2, "cache_read": 3, "cache_write": 4}
+_BUCKET = {"unrecorded": {"input": 1, "output": 0, "cache_read": 0, "cache_write": 0}}
+
+
+def _v3(record, commit=None):
+    """One version 3 archive holding `record` for codex on 2026-08-06."""
+    if commit is not None:
+        record = {"turns": 1, "models": {"m": _BUCKET}, "commits": {"abc": commit}}
+    return {"version": 3, "days": {"2026-08-06": {"codex": record}}}
+
+
+class TestDamagedArchive(unittest.TestCase):
+    """Shapes tokens.load used to let through, or to crash on, before the
+    readers that trust a version 3 record ever saw them."""
+
+    def refuse(self, data, *needles):
+        with tempfile.TemporaryDirectory() as d:
+            repo = make_repo(os.path.join(d, "app"))
+            ws = os.path.join(d, "ws")
+            os.makedirs(ws)
+            path = os.path.join(ws, "token_usage.json")
+            with open(path, "w") as f:
+                json.dump(data, f)
+            with open(path, "rb") as f:
+                before = f.read()
+
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = cli.main(["tokens", repo, "-q", "-o", ws],
+                                homes={s.KEY: [] for s in src.SOURCES})
+            text = err.getvalue()
+            self.assertEqual(code, 2, text)
+            self.assertEqual(text.count("\n"), 1, text)
+            self.assertTrue(text.startswith("clocwork: "), text)
+            self.assertNotIn("Traceback", text)
+            for needle in needles:
+                self.assertIn(needle, text)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+
+            with self.assertRaises(tu.ArchiveError) as raised:
+                tu.load(path)
+            message = str(raised.exception)
+            self.assertTrue(message.startswith(path + " is "), message)
+            for needle in needles:
+                self.assertIn(needle, message)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+
+            with self.assertRaises(tu.ArchiveError) as raised:
+                tu.save(path, {"2026-08-07": {"claude-code": entry(1)}})
+            for needle in needles:
+                self.assertIn(needle, str(raised.exception))
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(sorted(os.listdir(ws)), ["clocwork.json", "token_usage.json"])
+
+    def test_a_version_2_archive_whose_days_are_a_list_is_refused(self):
+        self.refuse({"version": 2, "days": [{"turns": 1}]},
+                    "damaged version 2", "days is not a record of dates")
+        with self.assertRaises(tu.ArchiveError) as raised:
+            tu.convert(1, [{"turns": 1}])
+        self.assertIn("days is not a record of dates", str(raised.exception))
+
+    def test_a_version_2_day_that_is_a_list_is_refused(self):
+        self.refuse({"version": 2, "days": {"2026-08-06": ["codex", _BARE]}},
+                    "damaged version 2", "the record of 2026-08-06", "not a record of agents")
+
+    def test_a_version_1_day_that_is_a_list_is_still_named_as_claude_code(self):
+        # Version 1 has no agents of its own. The list is the Claude Code
+        # record, and the refusal stays the one the older archives already use.
+        with self.assertRaises(tu.ArchiveError) as raised:
+            tu.convert(1, {"2026-08-06": ["turns"]})
+        self.assertIn("the claude-code record of 2026-08-06 is not a record of turns and models",
+                      str(raised.exception))
+
+    def test_a_version_3_record_without_models_is_refused(self):
+        self.refuse(_v3(_BARE), "damaged version 3", "the codex record of 2026-08-06", "lacks 'models'")
+        with self.assertRaises(tu.ArchiveError) as raised:
+            tu.convert(3, {"2026-08-06": {"codex": {"turns": 1, "models": ["m"]}}})
+        self.assertIn("the codex record of 2026-08-06 is not a record of turns and models",
+                      str(raised.exception))
+
+    def test_a_version_3_commit_without_models_is_refused(self):
+        self.refuse(_v3(None, {"at": 1}),
+                    "damaged version 3", "the codex record of 2026-08-06",
+                    "lacks 'models'", "for commit abc")
+
+    def test_a_version_3_commit_without_at_is_refused(self):
+        self.refuse(_v3(None, {"models": {}}),
+                    "damaged version 3", "lacks 'at'", "for commit abc")
+        # Both keys missing: the first one named is at, so the message cannot
+        # be read as the record itself lacking models.
+        with self.assertRaises(tu.ArchiveError) as raised:
+            tu.convert(3, _v3(None, {})["days"])
+        text = str(raised.exception)
+        self.assertIn("lacks 'at'", text)
+        self.assertNotIn("lacks 'models'", text)
+
+    def test_a_version_3_tie_that_is_not_a_record_is_refused(self):
+        # .items() on these would be the same traceback the missing keys were.
+        models = {"m": _BUCKET}
+        cases = (
+            ({"turns": 1, "models": models, "commits": ["abc"]}, "is not a record of commits"),
+            ({"turns": 1, "models": models, "commits": {"abc": ["at"]}},
+             "the codex commit abc of 2026-08-06 is not a record of a time and models"),
+            ({"turns": 1, "models": models, "commits": {"abc": {"at": 1, "models": ["m"]}}},
+             "the codex commit abc of 2026-08-06 is not a record of a time and models"),
+            ("not-a-day", "the record of 2026-08-06 is not a record of agents"),
+        )
+        for record, needle in cases:
+            days = {"2026-08-06": {"codex": record}} if record != "not-a-day" else {"2026-08-06": record}
+            with self.subTest(needle=needle):
+                with self.assertRaises(tu.ArchiveError) as raised:
+                    tu.convert(3, days)
+                self.assertIn(needle, str(raised.exception))
+
+    def test_a_sound_version_3_record_is_left_unchanged(self):
+        models = {"m": _BUCKET}
+        for record in ({"turns": 0, "models": {}},
+                       {"models": {}},
+                       {"models": {}, "commits": {}},
+                       {"turns": 1, "models": models, "commits": {"abc": {"at": 1, "models": {}}}},
+                       {"turns": 1, "models": models, "commits": {"abc": {"at": 1, "models": models}}}):
+            with self.subTest(keys=sorted(record)):
+                days = {"2026-08-06": {"codex": copy.deepcopy(record)}}
+                before = copy.deepcopy(days)
+                self.assertIs(tu.convert(3, days), days)
+                self.assertEqual(days, before)
+                with tempfile.TemporaryDirectory() as d:
+                    path = os.path.join(d, "token_usage.json")
+                    with open(path, "w") as f:
+                        json.dump({"version": 3, "days": days}, f)
+                    with open(path, "rb") as f:
+                        raw = f.read()
+                    self.assertEqual(tu.load(path), days)
+                    with open(path, "rb") as f:
+                        self.assertEqual(f.read(), raw)
 
 
 if __name__ == "__main__":
