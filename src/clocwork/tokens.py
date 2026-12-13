@@ -86,11 +86,16 @@ def day(stamp):
 def day_ms(stamp):
     """The UTC date of a timestamp in epoch milliseconds, or '' when the value
     is not one. OpenCode records times as milliseconds rather than ISO 8601;
-    every reader's dates are UTC."""
+    every reader's dates are UTC. A value datetime refuses, including one
+    outside the platform's range, is no day, as zero and a negative value
+    already are, so one record cannot stop a scan."""
     ms = count(stamp)
     if ms <= 0:
         return ""
-    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+    try:
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+    except (ValueError, OverflowError, OSError):
+        return ""
 
 
 def epoch(stamp):
@@ -318,6 +323,11 @@ def _replaces(scan, archived):
     return tied_total(scan) >= tied_total(archived)
 
 
+def _damaged(version, detail):
+    """Refuse one archive, naming the version and what is wrong with it."""
+    raise ArchiveError(f"a damaged version {version} token archive: {detail}") from None
+
+
 def convert(version, days):
     """The version 3 shape of the `days` of an archive written as `version`.
 
@@ -325,21 +335,34 @@ def convert(version, days):
     2 model holds four counters and no efforts: they become its UNRECORDED
     bucket, with no turns of their own (the record keeps its turns) and no
     cache-write lifetimes, so no (date, source, model, counter) total moves.
-    Version 3 is returned as it is. Pure: nothing it is given is changed.
+    Version 3 is returned as it is, once `days` and each day are records, each
+    source record has `models`, and each commits entry has `at` and `models`.
+    Pure: nothing it is given is changed.
 
     A version is an integer: 2.0 or true is refused like any version this
     clocwork does not read, rather than passing by equality. An older record
-    that lacks its turns, its models or a counter is refused by its date and
-    source, so a damaged archive stops the run before anything is written.
+    that lacks its turns, its models or a counter, or a version 3 record of
+    the wrong shape, is refused by its date and source, so a damaged archive
+    stops the run before anything is written.
     """
     if not isinstance(version, int) or isinstance(version, bool) or not 1 <= version <= VERSION:
         raise ArchiveError(f"a version {version} token archive; this clocwork reads versions 1 to {VERSION}")
-    if version == VERSION:
-        return days
+    if not isinstance(days, dict):
+        _damaged(version, "days is not a record of dates")
     if version == 1:
         days = {date: {LEGACY_SOURCE: day} for date, day in days.items()}
+    if version == VERSION:
+        _require_version_3(days)
+        return days
+    return _convert_older(version, days)
+
+
+def _convert_older(version, days):
+    """The version 3 shape of a version 1 or 2 `days`. See convert."""
     converted = {}
     for date, sources in days.items():
+        if not isinstance(sources, dict):
+            _damaged(version, f"the record of {date} is not a record of agents")
         converted[date] = {}
         for source, entry in sources.items():
             try:
@@ -348,12 +371,42 @@ def convert(version, days):
                     "models": {model: {UNRECORDED: {k: counts[k] for k in COUNTERS}}
                                for model, counts in entry["models"].items()}}
             except KeyError as e:
-                raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
-                                   f"of {date} lacks {e.args[0]!r}") from None
+                _damaged(version, f"the {source} record of {date} lacks {e.args[0]!r}")
             except (TypeError, AttributeError):
-                raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
-                                   f"of {date} is not a record of turns and models") from None
+                _damaged(version, f"the {source} record of {date} is not a record of turns and models")
     return converted
+
+
+def _require_version_3(days):
+    """Refuse a version 3 archive the readers cannot trust.
+
+    A record needs `models`. When it ties usage to commits, that value is a
+    record and each entry has `at` and `models`. The archive is not rewritten.
+    """
+    for date, sources in days.items():
+        if not isinstance(sources, dict):
+            _damaged(VERSION, f"the record of {date} is not a record of agents")
+        for source, entry in sources.items():
+            _require_record(date, source, entry)
+
+
+def _require_record(date, source, entry):
+    """Refuse one version 3 source record. See _require_version_3."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("models"), dict):
+        if isinstance(entry, dict) and "models" not in entry:
+            _damaged(VERSION, f"the {source} record of {date} lacks 'models'")
+        _damaged(VERSION, f"the {source} record of {date} is not a record of turns and models")
+    commits = entry.get("commits", {})
+    if not isinstance(commits, dict):
+        _damaged(VERSION, f"the {source} record of {date} is not a record of commits")
+    for commit, tie in commits.items():
+        if not isinstance(tie, dict):
+            _damaged(VERSION, f"the {source} commit {commit} of {date} is not a record of a time and models")
+        for key in ("at", "models"):
+            if key not in tie:
+                _damaged(VERSION, f"the {source} record of {date} lacks {key!r} for commit {commit}")
+        if not isinstance(tie["models"], dict):
+            _damaged(VERSION, f"the {source} commit {commit} of {date} is not a record of a time and models")
 
 
 def kept_copy(path, version):
