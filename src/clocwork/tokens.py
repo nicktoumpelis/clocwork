@@ -431,7 +431,7 @@ def _is_count(value):
     a float can hold. Costs and shares are reckoned in floats, and an integer
     past about 10**308 cannot become one. No smaller bound is set, because
     the writers set none: count() takes an integer of any size, and the
-    archive must load whatever save wrote."""
+    archive must load what save wrote for any count a float can hold."""
     if not isinstance(value, int) or isinstance(value, bool):
         return False
     try:
