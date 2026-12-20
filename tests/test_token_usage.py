@@ -58,9 +58,13 @@ DAMAGED_ARCHIVES = [(name, json.dumps(data).encode()) for name, data in [
     ("version 3, a tie with no models",
      {"version": 3, "days": {"2026-08-06": {"codex": damaged(lambda r: r["commits"]["abc123"].pop("models"))}}}),
     ("not an object", []),
+    # A key is named in the error as written, but this one would split it.
+    ("version 3, a newline in a date", {"version": 3, "days": {"2026-08-06\nX": {"codex": {"turns": 1}}}}),
+    ("version 3, a version that is a long list", {"version": list(range(100_000)), "days": {}}),
 ]] + [
     ("cut short", b'{"version": 3, "days": {"2026-'),
     ("not UTF-8", b'{"version": 3, "days": {"\xff": {}}}'),
+    ("nested past the recursion limit", b"[" * 200_000),
 ]
 
 
@@ -177,31 +181,34 @@ class TestConversion(unittest.TestCase):
         cases = [
             ("shaped like version 2", lambda r: (r.pop("models"), r.update(C)), "lacks 'models'"),
             ("no turns", lambda r: r.pop("turns"), "lacks 'turns'"),
-            ("turns as text", lambda r: r.update(turns="1"), "'turns'"),
-            ("models a list", lambda r: r.update(models=["m"]), "'models'"),
-            ("efforts a number", lambda r: r["models"].update(m=5), "model 'm'"),
-            ("a bucket a list", lambda r: r["models"]["m"].update(high=[1]), "model 'm' at effort 'high'"),
+            ("turns as text", lambda r: r.update(turns="1"), "holds 'turns' of '1', which is not a count"),
+            ("models a list", lambda r: r.update(models=["m"]), "holds 'models' that is not a record of models"),
+            ("efforts a number", lambda r: r["models"].update(m=5), "holds model 'm' with no record of efforts"),
+            ("a bucket a list", lambda r: r["models"]["m"].update(high=[1]),
+             "holds model 'm' at effort 'high' with no record of counts"),
             ("a bucket lacks a counter", lambda r: bucket(r).pop("output"),
              "model 'm' at effort 'high' without 'output'"),
-            ("a counter as text", lambda r: bucket(r).update(input="1"), "'input'"),
-            ("a counter a boolean", lambda r: bucket(r).update(cache_read=True), "'cache_read'"),
-            ("a counter a fraction", lambda r: bucket(r).update(output=2.5), "'output'"),
+            ("a counter as text", lambda r: bucket(r).update(input="1"), "with 'input' of '1', which is not a count"),
+            ("a counter a boolean", lambda r: bucket(r).update(cache_read=True), "with 'cache_read' of True"),
+            ("a counter a fraction", lambda r: bucket(r).update(output=2.5), "with 'output' of 2.5"),
             # A count no float can hold raised OverflowError once costed.
-            ("a counter past a float", lambda r: bucket(r).update(input=10**400), "'input'"),
-            ("a bucket's turns as text", lambda r: bucket(r).update(turns="1"), "'turns'"),
-            ("a lifetime as text", lambda r: bucket(r).update(write_5m="4"), "'write_5m'"),
-            ("commits a list", lambda r: r.update(commits=["abc123"]), "'commits'"),
+            ("a counter past a float", lambda r: bucket(r).update(input=10**400), "with 'input' of 1000"),
+            ("a bucket's turns as text", lambda r: bucket(r).update(turns="1"),
+             "at effort 'high' with 'turns' of '1'"),
+            ("a lifetime as text", lambda r: bucket(r).update(write_5m="4"), "with 'write_5m' of '4'"),
+            ("commits a list", lambda r: r.update(commits=["abc123"]), "holds 'commits' that is not a record of commits"),
             ("a tie with no models", lambda r: tie(r).pop("models"), "in its tie to commit abc123 lacks 'models'"),
-            ("a tie a string", lambda r: r["commits"].update(abc123="x"), "in its tie to commit abc123"),
+            ("a tie a string", lambda r: r["commits"].update(abc123="x"),
+             "in its tie to commit abc123 is not a record of models"),
             ("a tie's bucket lacks a counter", lambda r: tied_bucket(r).pop("input"),
              "in its tie to commit abc123 holds model 'm' at effort 'high' without 'input'"),
             ("a tie's counter as text", lambda r: tied_bucket(r).update(output="2"),
-             "in its tie to commit abc123 holds model 'm' at effort 'high'"),
-            ("not a record", lambda r: None, "is not a record"),
+             "in its tie to commit abc123 holds model 'm' at effort 'high' with 'output' of '2'"),
+            ("not a record", None, "is not a record of turns and models"),
         ]
         for name, change, fault in cases:
             with self.subTest(name):
-                record = "x" if name == "not a record" else damaged(change)
+                record = "x" if change is None else damaged(change)
                 with self.assertRaises(tu.ArchiveError) as raised:
                     tu.convert(3, {"2026-08-06": {"codex": record}})
                 message = str(raised.exception)
@@ -610,6 +617,7 @@ class TestArchiveRoundTrip(unittest.TestCase):
                     message = str(raised.exception)
                     self.assertTrue(message.startswith(path + " is "), message)
                     self.assertNotIn("\n", message)
+                    self.assertLess(len(message), len(path) + 300, message[:400])
                 with open(path, "rb") as f:
                     self.assertEqual(f.read(), before)
                 self.assertEqual(os.listdir(d), ["token_usage.json"])

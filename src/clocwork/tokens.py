@@ -340,13 +340,13 @@ def convert(version, days):
     load can trust the shape it is given.
     """
     if not isinstance(version, int) or isinstance(version, bool) or not 1 <= version <= VERSION:
-        raise ArchiveError(f"a version {version} token archive; this clocwork reads versions 1 to {VERSION}")
+        raise ArchiveError(f"a version {_name(version)} token archive; this clocwork reads versions 1 to {VERSION}")
     damaged = f"a damaged version {version} token archive:"
     if not isinstance(days, dict):
         raise ArchiveError(f"{damaged} its days are not a record of dates")
     for date, day in days.items():
         if not isinstance(day, dict):
-            raise ArchiveError(f"{damaged} the day {date} is not a record")
+            raise ArchiveError(f"{damaged} the day {_name(date)} is not a record")
     if version < VERSION:
         days = _upgrade(version, days)
     _check(version, days)
@@ -368,17 +368,30 @@ def _upgrade(version, days):
                     "models": {model: {UNRECORDED: {k: counts[k] for k in COUNTERS}}
                                for model, counts in entry["models"].items()}}
             except KeyError as e:
-                raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
-                                   f"of {date} lacks {e.args[0]!r}") from None
+                raise ArchiveError(f"a damaged version {version} token archive: the {_name(source)} record "
+                                   f"of {_name(date)} lacks {e.args[0]!r}") from None
             except (TypeError, AttributeError):
-                raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
-                                   f"of {date} is not a record of turns and models") from None
+                raise ArchiveError(f"a damaged version {version} token archive: the {_name(source)} record "
+                                   f"of {_name(date)} is not a record of turns and models") from None
     return converted
 
 
+def _name(value):
+    """A date, source, commit or version as an error names it: as written
+    when it is a short printable string, and otherwise as a short repr, so
+    that a hand-edited key cannot split the one line an error is or run it
+    to the length of the file."""
+    if isinstance(value, str) and value.isprintable() and len(value) <= 80:
+        return value
+    return reprlib.repr(value)
+
+
 def _is_count(value):
-    """Whether an archived value is a count: an integer, and not a boolean,
-    that a float can hold, since costs and shares are reckoned in floats."""
+    """Whether an archived value is a count: an integer, not a boolean, and
+    below 2**63, a bound no count of tokens comes near. Costs and shares are
+    reckoned in floats, and an integer past about 10**308 cannot become one;
+    the bound keeps any such value, and any sum of the archive's counts,
+    well inside what a float holds."""
     return isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2 ** 63
 
 
@@ -393,8 +406,8 @@ def _check(version, days):
         for source, entry in sources.items():
             fault = _record_fault(entry, efforts=version == VERSION)
             if fault:
-                raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
-                                   f"of {date} {fault}")
+                raise ArchiveError(f"a damaged version {version} token archive: the {_name(source)} record "
+                                   f"of {_name(date)} {fault}")
 
 
 def _record_fault(entry, efforts):
@@ -422,7 +435,7 @@ def _record_fault(entry, efforts):
         else:
             fault = _models_fault(tie["models"], efforts)
         if fault:
-            return f"in its tie to commit {commit} {fault}"
+            return f"in its tie to commit {_name(commit)} {fault}"
     return None
 
 
@@ -472,6 +485,8 @@ def _read(path):
             data = json.load(f)
     except ValueError as e:   # JSONDecodeError and UnicodeDecodeError both are
         raise ArchiveError(f"{path} is not a token archive: {e}") from None
+    except RecursionError:    # arrays or objects nested past the parser's limit
+        raise ArchiveError(f"{path} is not a token archive: it is nested too deep to read") from None
     if not isinstance(data, dict):
         raise ArchiveError(f"{path} is not a token archive: it holds no JSON object")
     version = data.get("version")
