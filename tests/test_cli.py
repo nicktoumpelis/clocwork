@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
@@ -237,7 +238,11 @@ class TestEndToEnd(unittest.TestCase):
             with self.subTest(name):
                 with open(path, "wb") as f:
                     f.write(data)
-                code, err = self.run_cli("tokens", self.repo)
+                # A connection another test left open can be collected here,
+                # and its ResourceWarning would land in the captured stderr.
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", ResourceWarning)
+                    code, err = self.run_cli("tokens", self.repo)
                 self.assertEqual(code, 2, err)
                 self.assertEqual(err.count("\n"), 1, err)
                 self.assertIn(path, err)
@@ -255,7 +260,7 @@ class TestEndToEnd(unittest.TestCase):
             json.dump(data, f)
         code, err = self.run_cli(self.repo, "--cache-dir", self.cache)
         self.assertEqual(code, 2, err)
-        self.assertIn(f"in its tie to commit {head} lacks 'models'", err)
+        self.assertIn(f"lacks 'models' for commit {head}", err)
 
     def rename(self):
         renamed = os.path.join(self.root, "renamed")

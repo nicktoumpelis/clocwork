@@ -8,19 +8,23 @@ All notable changes to clocwork are recorded here. The format follows
 
 ### Fixed
 
-- A damaged `token_usage.json` stops the run with one line naming the file,
-  and the date and agent of the record at fault, and exit status 2, where some
-  shapes gave a Python traceback: a file cut short, not UTF-8 or nested too
-  deep, a top level that is not an object, `days` or a day that is not an
-  object, a record with no `models` (one shaped like version 2 in a version 3
-  file), a tie to a commit with no `models`, and a count stored as text or too
-  large for a float. A count that is a fraction or `true` was taken as it
-  stood, and could show a fractional token total; it is refused the same way.
-  The archive's own writers make none of these; they come from a hand edit or
-  a bad merge. As before, the file is left exactly as it was.
+- A damaged token archive is refused with the one-line error the other
+  damaged archives already get, instead of a traceback. That covers a
+  `days` value or a day that is not a record, a version 3 record with no
+  `models`, and a commit entry with no `at` or no `models`. The file is
+  left as it was. An OpenCode record whose time is out of range is left
+  off the archive, and the session's other records are still archived.
 
-- An OpenCode message whose time is past what the calendar holds is left out
-  of the archive, as one with no time is. It stopped the whole token scan.
+- The rest of a damaged token archive gives that one line too. A file cut
+  short, not UTF-8 or nested too deep, or whose top level is not an object,
+  gave a traceback, as did a model with a counter missing or a version 2
+  counter stored as text. In a version 3 file a counter was taken as it
+  stood: a fraction or `true` went into the totals, and text or a number too
+  large for a float gave a traceback once totalled or costed. Each is refused
+  now, as is a bucket's turns or cache-write lifetime that is not a whole
+  number. A date,
+  agent, commit or model with a newline in it, or one thousands of characters
+  long, is shortened or escaped, so the error stays one line.
 
 ## [0.6.0] - 2026-12-10
 

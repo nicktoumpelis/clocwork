@@ -87,15 +87,15 @@ def day(stamp):
 def day_ms(stamp):
     """The UTC date of a timestamp in epoch milliseconds, or '' when the value
     is not one. OpenCode records times as milliseconds rather than ISO 8601;
-    every reader's dates are UTC. A time past what the platform or the
-    calendar can hold is no time either: one such record must not stop a
-    scan."""
+    every reader's dates are UTC. A value datetime refuses, including one
+    outside the platform's range, is no day, as zero and a negative value
+    already are, so one record cannot stop a scan."""
     ms = count(stamp)
     if ms <= 0:
         return ""
     try:
         return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
-    except (OverflowError, ValueError, OSError):
+    except (ValueError, OverflowError, OSError):
         return ""
 
 
@@ -324,6 +324,11 @@ def _replaces(scan, archived):
     return tied_total(scan) >= tied_total(archived)
 
 
+def _damaged(version, detail):
+    """Refuse one archive, naming the version and what is wrong with it."""
+    raise ArchiveError(f"a damaged version {version} token archive: {detail}") from None
+
+
 def convert(version, days):
     """The version 3 shape of the `days` of an archive written as `version`.
 
@@ -331,35 +336,38 @@ def convert(version, days):
     2 model holds four counters and no efforts: they become its UNRECORDED
     bucket, with no turns of their own (the record keeps its turns) and no
     cache-write lifetimes, so no (date, source, model, counter) total moves.
-    Version 3 is returned as it is. Pure: nothing it is given is changed.
+    Version 3 is returned as it is, once `days` and each day are records, each
+    source record has `models`, and each commits entry has `at` and `models`.
+    Whatever the version, every bucket under `models`, a record's or a
+    commit's, must then hold the four COUNTERS as counts (_require_counts).
+    Pure: nothing it is given is changed.
 
     A version is an integer: 2.0 or true is refused like any version this
-    clocwork does not read, rather than passing by equality. A damaged archive
-    is refused, by the date and source of the record at fault (_check), so
-    that it stops the run before anything is written and everything after
-    load can trust the shape it is given.
+    clocwork does not read, rather than passing by equality. An older record
+    that lacks its turns, its models or a counter, or a version 3 record of
+    the wrong shape, is refused by its date and source, so a damaged archive
+    stops the run before anything is written.
     """
     if not isinstance(version, int) or isinstance(version, bool) or not 1 <= version <= VERSION:
         raise ArchiveError(f"a version {_name(version)} token archive; this clocwork reads versions 1 to {VERSION}")
-    damaged = f"a damaged version {version} token archive:"
     if not isinstance(days, dict):
-        raise ArchiveError(f"{damaged} its days are not a record of dates")
-    for date, day in days.items():
-        if not isinstance(day, dict):
-            raise ArchiveError(f"{damaged} the day {_name(date)} is not a record")
-    if version < VERSION:
-        days = _upgrade(version, days)
-    _check(version, days)
+        _damaged(version, "days is not a record of dates")
+    if version == 1:
+        days = {date: {LEGACY_SOURCE: day} for date, day in days.items()}
+    if version == VERSION:
+        _require_version_3(days)
+    else:
+        days = _convert_older(version, days)
+    _require_counts(version, days)
     return days
 
 
-def _upgrade(version, days):
-    """Version 1 or 2 `days`, each day an object, in the version 3 shape: see
-    convert."""
-    if version == 1:
-        days = {date: {LEGACY_SOURCE: day} for date, day in days.items()}
+def _convert_older(version, days):
+    """The version 3 shape of a version 1 or 2 `days`. See convert."""
     converted = {}
     for date, sources in days.items():
+        if not isinstance(sources, dict):
+            _damaged(version, f"the record of {_name(date)} is not a record of agents")
         converted[date] = {}
         for source, entry in sources.items():
             try:
@@ -368,16 +376,48 @@ def _upgrade(version, days):
                     "models": {model: {UNRECORDED: {k: counts[k] for k in COUNTERS}}
                                for model, counts in entry["models"].items()}}
             except KeyError as e:
-                raise ArchiveError(f"a damaged version {version} token archive: the {_name(source)} record "
-                                   f"of {_name(date)} lacks {e.args[0]!r}") from None
+                _damaged(version, f"the {_name(source)} record of {_name(date)} lacks {e.args[0]!r}")
             except (TypeError, AttributeError):
-                raise ArchiveError(f"a damaged version {version} token archive: the {_name(source)} record "
-                                   f"of {_name(date)} is not a record of turns and models") from None
+                _damaged(version, f"the {_name(source)} record of {_name(date)} is not a record of turns and models")
     return converted
 
 
+def _require_version_3(days):
+    """Refuse a version 3 archive the readers cannot trust.
+
+    A record needs `models`. When it ties usage to commits, that value is a
+    record and each entry has `at` and `models`. The archive is not rewritten.
+    """
+    for date, sources in days.items():
+        if not isinstance(sources, dict):
+            _damaged(VERSION, f"the record of {_name(date)} is not a record of agents")
+        for source, entry in sources.items():
+            _require_record(date, source, entry)
+
+
+def _require_record(date, source, entry):
+    """Refuse one version 3 source record. See _require_version_3."""
+    record = f"the {_name(source)} record of {_name(date)}"
+    if not isinstance(entry, dict) or not isinstance(entry.get("models"), dict):
+        if isinstance(entry, dict) and "models" not in entry:
+            _damaged(VERSION, f"{record} lacks 'models'")
+        _damaged(VERSION, f"{record} is not a record of turns and models")
+    commits = entry.get("commits", {})
+    if not isinstance(commits, dict):
+        _damaged(VERSION, f"{record} is not a record of commits")
+    for commit, tie in commits.items():
+        tie_of = f"the {_name(source)} commit {_name(commit)} of {_name(date)}"
+        if not isinstance(tie, dict):
+            _damaged(VERSION, f"{tie_of} is not a record of a time and models")
+        for key in ("at", "models"):
+            if key not in tie:
+                _damaged(VERSION, f"{record} lacks {key!r} for commit {_name(commit)}")
+        if not isinstance(tie["models"], dict):
+            _damaged(VERSION, f"{tie_of} is not a record of a time and models")
+
+
 def _name(value):
-    """A date, source, commit or version as an error names it: as written
+    """A date, source, commit or version as a refusal names it: as written
     when it is a short printable string, and otherwise as a short repr, so
     that a hand-edited key cannot split the one line an error is or run it
     to the length of the file."""
@@ -395,60 +435,34 @@ def _is_count(value):
     return isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2 ** 63
 
 
-def _check(version, days):
-    """Refuse version 3 `days`, read from a version `version` file, unless
-    each record holds what the code after load reads without asking: its
-    turns as a count, and its models, and each tie's models, whose every
-    bucket holds the four COUNTERS, and its turns and WRITES where it has
-    them, as counts. A tie need not hold "at": attribution.meet reads a
-    missing one as no author time, so that is data, not damage."""
+def _require_counts(version, days):
+    """Refuse `days`, in the version 3 shape and read from a version
+    `version` file, unless every bucket under a record's `models`, and under
+    each of its commits' `models`, holds what readers index or add up
+    without asking: the four COUNTERS, and they, its turns and its WRITES
+    where it has them, as counts. A version 1 or 2 file has no efforts, so
+    a refusal of one names none: the UNRECORDED effort is conversion's."""
+    efforts = version == VERSION
     for date, sources in days.items():
         for source, entry in sources.items():
-            fault = _record_fault(entry, efforts=version == VERSION)
+            fault = _models_fault(entry["models"], efforts)
             if fault:
-                raise ArchiveError(f"a damaged version {version} token archive: the {_name(source)} record "
-                                   f"of {_name(date)} {fault}")
-
-
-def _record_fault(entry, efforts):
-    """What is wrong with one record, as the end of a sentence about it, or
-    None. `efforts` says whether the file had them: a version 1 or 2 file does
-    not, and naming the effort conversion made would name a key it lacks."""
-    if not isinstance(entry, dict):
-        return "is not a record of turns and models"
-    for key in ("turns", "models"):
-        if key not in entry:
-            return f"lacks {key!r}"
-    if not _is_count(entry["turns"]):
-        return f"holds 'turns' of {reprlib.repr(entry['turns'])}, which is not a count"
-    fault = _models_fault(entry["models"], efforts)
-    if fault:
-        return fault
-    ties = entry.get("commits", {})
-    if not isinstance(ties, dict):
-        return "holds 'commits' that is not a record of commits"
-    for commit, tie in ties.items():
-        if not isinstance(tie, dict):
-            fault = "is not a record of models"
-        elif "models" not in tie:
-            fault = "lacks 'models'"
-        else:
-            fault = _models_fault(tie["models"], efforts)
-        if fault:
-            return f"in its tie to commit {_name(commit)} {fault}"
-    return None
+                _damaged(version, f"the {_name(source)} record of {_name(date)} {fault}")
+            for commit, tie in entry.get("commits", {}).items():
+                fault = _models_fault(tie["models"], efforts)
+                if fault:
+                    _damaged(version, f"the {_name(source)} record of {_name(date)} "
+                                      f"for commit {_name(commit)} {fault}")
 
 
 def _models_fault(models, efforts):
-    """What is wrong with a record's or a tie's `models`, as _record_fault
-    words it, or None."""
-    if not isinstance(models, dict):
-        return "holds 'models' that is not a record of models"
+    """What is wrong with the buckets of a `models` record, as the end of a
+    sentence about the record that holds it, or None."""
     for model, by_effort in models.items():
         if not isinstance(by_effort, dict):
-            return f"holds model {model!r} with no record of efforts"
+            return f"holds model {reprlib.repr(model)} with no record of efforts"
         for effort, bucket in by_effort.items():
-            where = f"model {model!r} at effort {effort!r}" if efforts else f"model {model!r}"
+            where = f"model {reprlib.repr(model)}" + (f" at effort {reprlib.repr(effort)}" if efforts else "")
             if not isinstance(bucket, dict):
                 return f"holds {where} with no record of counts"
             for k in COUNTERS:

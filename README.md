@@ -586,9 +586,10 @@ lower any agent's total for any day is refused with an error and writes
 nothing. An archive of a version this clocwork does not know is refused with
 an error rather than read or overwritten, so an older clocwork refuses a
 version 3 archive. So is a damaged one, from a hand edit or a bad merge: a
-file that is not JSON, or a record that lacks its turns, its models or one of
-the four counters, or holds a count that is not a whole number below 2^63,
-gives one line naming the file and, for a record, its date and agent.
+file that is not JSON, a record with no models, a tie to a commit with no time
+or no models, or a model whose counters are missing or are not whole numbers
+below 2^63 gives one line naming the file and, for a record, its date and
+agent.
 
 The `tokens` block of `full_commit_data.json` carries a `method`, which a
 release raises when it changes what the same archive adds up to; it is 3
