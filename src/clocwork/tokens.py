@@ -137,12 +137,23 @@ def split_turn(counts, n):
     return parts
 
 
+# No log writes a count this large: past it, a value is a sentinel or damage.
+COUNT_LIMIT = 2 ** 64
+# The largest count the archive loads: far past any sum of counts below
+# COUNT_LIMIT that a log could make, and far enough below what a float holds
+# (about 10**308) that no total over an archive, nor any cost or energy
+# reckoned from one in floats, can pass it.
+ARCHIVE_LIMIT = 10 ** 200
+
+
 def count(value):
-    """A token count as written, or 0 for anything that is not an integer.
-    A missing count is ordinary (older Codex usage has no cache-write field);
-    no agent writes a fractional or textual one, and every reader gives such
-    a value the same meaning."""
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    """A token count as written, or 0 for anything that is not an integer
+    of magnitude below COUNT_LIMIT. A missing count is ordinary (older Codex
+    usage has no cache-write field); no agent writes a fractional, textual
+    or vast one, and every reader gives such a value the same meaning."""
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) < COUNT_LIMIT:
+        return value
+    return 0
 
 
 def additive(input=0, output=0, cache_read=0, cache_write=0):
@@ -427,18 +438,10 @@ def _name(value):
 
 
 def _is_count(value):
-    """Whether an archived value is a count: an integer, not a boolean, that
-    a float can hold. Costs and shares are reckoned in floats, and an integer
-    past about 10**308 cannot become one. No smaller bound is set, because
-    the writers set none: count() takes an integer of any size, and the
-    archive must load what save wrote for any count a float can hold."""
-    if not isinstance(value, int) or isinstance(value, bool):
-        return False
-    try:
-        float(value)
-    except OverflowError:
-        return False
-    return True
+    """Whether an archived value is a count: an integer, not a boolean, of
+    magnitude below ARCHIVE_LIMIT. The writers keep each count below
+    COUNT_LIMIT (count()), so what save wrote loads back."""
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < ARCHIVE_LIMIT
 
 
 def _quoted(value):
@@ -625,13 +628,20 @@ def save(path, days):
             entry = days.get(date, {}).get(source)
             now = source_total(entry) if entry is not None else 0
             if now < was:
-                raise ArchiveError(f"refusing to save {path}: {source} on {date} would fall "
+                raise ArchiveError(f"refusing to save {path}: {_name(source)} on {_name(date)} would fall "
                                    f"from {was:,} to {now:,} tokens")
+    # Laid out before any file is made. A record keeps keys no reader looks
+    # at, and one nested past what a layout can recurse through is refused
+    # on one line, as a damaged archive is on load.
+    try:
+        text = _layout({"version": VERSION, "days": dict(sorted(days.items()))}) + "\n"
+    except RecursionError:
+        raise ArchiveError(f"refusing to save {path}: a value in it is nested too deep to write") from None
     tmp = tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path) or ".", delete=False)
     keeping = None
     try:
         with tmp:
-            tmp.write(_layout({"version": VERSION, "days": dict(sorted(days.items()))}) + "\n")
+            tmp.write(text)
         if old_version != VERSION:
             keeping = _keep(path, old_version)
         os.replace(tmp.name, path)

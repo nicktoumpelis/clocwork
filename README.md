@@ -587,9 +587,8 @@ nothing. An archive of a version this clocwork does not know is refused with
 an error rather than read or overwritten, so an older clocwork refuses a
 version 3 archive. So is a damaged one, from a hand edit or a bad merge: a
 file that is not JSON, a record with no models, a tie to a commit with no time
-or no models, or a model whose counters are missing or are not integers a
-float can hold gives one line naming the file and, for a record, its date and
-agent.
+or no models, or a model whose counters are missing or are not integers below
+10^200 gives one line naming the file and, for a record, its date and agent.
 
 The `tokens` block of `full_commit_data.json` carries a `method`, which a
 release raises when it changes what the same archive adds up to; it is 3

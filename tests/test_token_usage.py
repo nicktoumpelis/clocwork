@@ -2,14 +2,16 @@ import copy
 import errno
 import io
 import json
+import math
 import os
 import tempfile
 import types
 import unittest
 from contextlib import redirect_stderr
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+from clocwork import analyse as an
 from clocwork import cli, paths
 from clocwork import sources as src
 from clocwork import tokens as tu
@@ -178,6 +180,8 @@ class TestConversion(unittest.TestCase):
              f"{at} with 'input' of 100000000000000000...0000000000000000000, which is not a count"),
             ("a bucket's turns as text", lambda r: bucket(r).update(turns="1"),
              f"{at} with 'turns' of '1', which is not a count"),
+            ("a counter at the bound", lambda r: bucket(r).update(input=10**200),
+             f"{at} with 'input' of 100000000000000000...0000000000000000000, which is not a count"),
             ("a lifetime as text", lambda r: bucket(r).update(write_5m="4"),
              f"{at} with 'write_5m' of '4', which is not a count"),
             ("a long model name", long_model_lacking_output,
@@ -582,16 +586,71 @@ class TestArchiveRoundTrip(unittest.TestCase):
             self.assertEqual(os.listdir(d), ["token_usage.json"])
 
     def test_whatever_the_writers_save_loads_back(self):
-        # count() takes an integer of any size, so a log's sentinel such as
-        # 2**64 - 1 reaches the archive; were load to refuse what save wrote,
-        # every later run would stop on the file it made.
-        days = {}
-        tu.record(days, "2026-08-06", "m", tu.additive(2**64 - 1, 1, 1, 1))
-        archived = {"2026-08-06": {"copilot": days["2026-08-06"]}}
+        # Were load to refuse what save wrote, every later run would stop on
+        # the file it made. count() keeps a value below 2**64, such as a
+        # log's sentinel 2**64 - 1, and two scans of it summed by add_days
+        # (Copilot's two stores) pass 2**64; a value past it is no count.
+        sentinel = {}
+        tu.record(sentinel, "2026-08-06", "m", tu.additive(2**64 - 1, 1, 1, 1))
+        summed = {}
+        tu.add_days(summed, sentinel)
+        tu.add_days(summed, sentinel)
+        past = {}
+        tu.record(past, "2026-08-06", "m", tu.additive(10**400, 1, 1, 1))
+        for name, days in (("a sentinel", sentinel), ("two summed", summed), ("past a count", past)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "token_usage.json")
+                archived = {"2026-08-06": {"copilot": days["2026-08-06"]}}
+                tu.save(path, archived)
+                self.assertEqual(tu.load(path), archived)
+        self.assertEqual(tu.model_counts(summed["2026-08-06"])["m"]["input"], 2 * (2**64 - 1))
+        self.assertEqual(tu.model_counts(past["2026-08-06"])["m"]["input"], 0)
+
+    def test_an_archive_at_the_bound_is_costed_without_overflow(self):
+        # The largest count load takes, in every counter of a priced model
+        # on a thousand days: no total or cost reckoned from it passes what a
+        # float holds. Counts near 10**308, which load once took, cost inf;
+        # the bucket table's "a counter at the bound" case refuses those.
+        top = 10**200 - 1
+        bucket = {"turns": 1, "input": top, "output": top, "cache_read": top, "cache_write": top}
+        first = datetime(2026, 1, 1)
+        days = {(first + timedelta(days=i)).strftime("%Y-%m-%d"):
+                {"claude-code": {"turns": 1, "models": {"claude-opus-4-8": {"high": dict(bucket)}}}}
+                for i in range(1000)}
+        self.assertIs(tu.convert(3, days), days)
+        usd = an.cost_estimate({date: day["claude-code"] for date, day in days.items()})["measured_usd"]
+        self.assertTrue(math.isfinite(usd), usd)
+        self.assertGreater(usd, 10**190)
+
+    def test_an_archive_nested_too_deep_to_write_is_refused_and_kept(self):
+        # A key no reader looks at, nested deeper than save can lay out,
+        # though not deeper than load can read: archive() merges the loaded
+        # record into what it saves, and laying it out raised RecursionError.
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "token_usage.json")
-            tu.save(path, archived)
-            self.assertEqual(tu.load(path), archived)
+            deep = '{"a": ' * 5000 + "1" + "}" * 5000
+            with open(path, "w") as f:
+                f.write('{"version": 3, "days": {"2026-08-06": {"claude-code": {"turns": 1, "models": {}, "x": '
+                        + deep + "}}}}")
+            with open(path, "rb") as f:
+                before = f.read()
+            merged = tu.merge(tu.load(path), {"2026-08-07": {"claude-code": entry(1)}})
+            with self.assertRaises(tu.ArchiveError) as raised:
+                tu.save(path, merged)
+            self.assertEqual(str(raised.exception),
+                             f"refusing to save {path}: a value in it is nested too deep to write")
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_a_refusal_to_save_names_a_strange_date_on_one_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            tu.save(path, {"2026-08-06\nX": {"claude-code": entry(5)}})
+            with self.assertRaises(tu.ArchiveError) as raised:
+                tu.save(path, {})
+            self.assertEqual(str(raised.exception), f"refusing to save {path}: claude-code on "
+                             "'2026-08-06\\nX' would fall from 5 to 0 tokens")
 
     def test_each_damaged_shape_is_refused_by_path_and_never_replaced(self):
         for name, before in DAMAGED_ARCHIVES:
@@ -927,6 +986,15 @@ class TestCounters(unittest.TestCase):
     def test_an_inclusive_reading_sums_to_the_prompt_plus_the_output(self):
         # Summing the four counters must not count a cached token twice.
         self.assertEqual(sum(tu.inclusive(prompt=1000, output=50, cached=700, cache_write=200).values()), 1050)
+
+    def test_a_count_past_2_to_the_64_is_zero(self):
+        # No log writes a token count that large: it is a sentinel or damage,
+        # and kept, it could sum past what the archive will load.
+        self.assertEqual(tu.count(2**64 - 1), 2**64 - 1)
+        for value in (2**64, -(2**64), 10**400):
+            with self.subTest(value=value):
+                self.assertEqual(tu.count(value), 0)
+        self.assertEqual(tu.additive(10**400, 5)["input"], 0)
 
     def test_a_count_that_is_not_an_integer_is_zero(self):
         # No agent writes these; every reader gives them the same meaning.

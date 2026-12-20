@@ -24,7 +24,13 @@ All notable changes to clocwork are recorded here. The format follows
   totalled or costed. Each is refused now, as is a bucket's turns or
   cache-write lifetime that is not an integer. A date, agent, commit or model
   with a newline in it, or one thousands of characters long, is shortened or
-  escaped, so the error stays one line.
+  escaped, so the error stays one line. A save that would have to write a
+  value nested too deep to lay out is refused on one line too, and leaves the
+  file as it was.
+
+- A token count of 2^64 or more in an agent's log is read as no count, as
+  text or a fraction already is. No log writes one; kept, it could sum past
+  what a float holds, and the cost came out as infinity.
 
 ## [0.6.0] - 2026-12-10
 
