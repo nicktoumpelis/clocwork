@@ -427,12 +427,26 @@ def _name(value):
 
 
 def _is_count(value):
-    """Whether an archived value is a count: an integer, not a boolean, and
-    below 2**63, a bound no count of tokens comes near. Costs and shares are
-    reckoned in floats, and an integer past about 10**308 cannot become one;
-    the bound keeps any such value, and any sum of the archive's counts,
-    well inside what a float holds."""
-    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2 ** 63
+    """Whether an archived value is a count: an integer, not a boolean, that
+    a float can hold. Costs and shares are reckoned in floats, and an integer
+    past about 10**308 cannot become one. No smaller bound is set, because
+    the writers set none: count() takes an integer of any size, and the
+    archive must load whatever save wrote."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return False
+    try:
+        float(value)
+    except OverflowError:
+        return False
+    return True
+
+
+def _quoted(value):
+    """A model or effort as a refusal names it: quoted, and shortened as
+    _name shortens a key when it is long or not printable."""
+    if isinstance(value, str) and value.isprintable() and len(value) <= 80:
+        return repr(value)
+    return reprlib.repr(value)
 
 
 def _require_counts(version, days):
@@ -460,9 +474,9 @@ def _models_fault(models, efforts):
     sentence about the record that holds it, or None."""
     for model, by_effort in models.items():
         if not isinstance(by_effort, dict):
-            return f"holds model {reprlib.repr(model)} with no record of efforts"
+            return f"holds model {_quoted(model)} with no record of efforts"
         for effort, bucket in by_effort.items():
-            where = f"model {reprlib.repr(model)}" + (f" at effort {reprlib.repr(effort)}" if efforts else "")
+            where = f"model {_quoted(model)}" + (f" at effort {_quoted(effort)}" if efforts else "")
             if not isinstance(bucket, dict):
                 return f"holds {where} with no record of counts"
             for k in COUNTERS:

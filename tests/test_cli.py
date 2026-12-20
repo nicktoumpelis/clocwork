@@ -248,8 +248,9 @@ class TestEndToEnd(unittest.TestCase):
                 self.assertIn(path, err)
 
     def test_a_run_over_a_damaged_tie_stops_before_attribution(self):
-        # A tie with no models, to a commit of this history, was read whole
-        # and raised KeyError in attribution, which reads a met tie's models.
+        # A tie with no models, to a commit of this history, raised KeyError
+        # in attribution, which reads a met tie's models, until #141 refused
+        # it on load; this keeps a full run, not only load, refusing it.
         os.makedirs(self.ws)
         head = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], check=True,
                               capture_output=True, text=True).stdout.strip()

@@ -17,14 +17,14 @@ All notable changes to clocwork are recorded here. The format follows
 
 - The rest of a damaged token archive gives that one line too. A file cut
   short, not UTF-8 or nested too deep, or whose top level is not an object,
-  gave a traceback, as did a model with a counter missing or a version 2
-  counter stored as text. In a version 3 file a counter was taken as it
-  stood: a fraction or `true` went into the totals, and text or a number too
-  large for a float gave a traceback once totalled or costed. Each is refused
-  now, as is a bucket's turns or cache-write lifetime that is not a whole
-  number. A date,
-  agent, commit or model with a newline in it, or one thousands of characters
-  long, is shortened or escaped, so the error stays one line.
+  gave a traceback. So did a version 2 counter stored as text, and a version 3
+  model with a counter missing, once the archive was totalled. In a version 3
+  file a counter was taken as it stood: a fraction or `true` went into the
+  totals, and text or a number too large for a float gave a traceback once
+  totalled or costed. Each is refused now, as is a bucket's turns or
+  cache-write lifetime that is not an integer. A date, agent, commit or model
+  with a newline in it, or one thousands of characters long, is shortened or
+  escaped, so the error stays one line.
 
 ## [0.6.0] - 2026-12-10
 

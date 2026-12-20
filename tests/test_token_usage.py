@@ -42,6 +42,10 @@ def v3_record():
                                                              "cache_write": 0}}}}}}
 
 
+# A dated model id with a suffix, longer than reprlib's 30 characters.
+LONG_MODEL = "claude-opus-4-5-20251101-thinking-extended"
+
+
 def damaged(change):
     record = v3_record()
     change(record)
@@ -153,6 +157,10 @@ class TestConversion(unittest.TestCase):
         def tied_bucket(r):
             return r["commits"]["abc123"]["models"]["m"]["high"]
 
+        def long_model_lacking_output(r):
+            r["models"] = {LONG_MODEL: r["models"].pop("m")}
+            r["models"][LONG_MODEL]["high"].pop("output")
+
         at = "holds model 'm' at effort 'high'"
         cases = [
             ("efforts a number", lambda r: r["models"].update(m=5), "holds model 'm' with no record of efforts"),
@@ -172,6 +180,8 @@ class TestConversion(unittest.TestCase):
              f"{at} with 'turns' of '1', which is not a count"),
             ("a lifetime as text", lambda r: bucket(r).update(write_5m="4"),
              f"{at} with 'write_5m' of '4', which is not a count"),
+            ("a long model name", long_model_lacking_output,
+             f"holds model {LONG_MODEL!r} at effort 'high' without 'output'"),
             ("a tie's bucket lacks a counter", lambda r: tied_bucket(r).pop("input"),
              f"for commit abc123 {at} without 'input'"),
             ("a tie's counter as text", lambda r: tied_bucket(r).update(output="2"),
@@ -189,12 +199,13 @@ class TestConversion(unittest.TestCase):
         # conversion made would send its reader looking for a key it lacks.
         record = dict(V2_DAY, models={"m": dict(C, input="1")})
         for version, days in ((2, {"2026-08-06": {"codex": record}}), (1, {"2026-08-06": record})):
-            with self.subTest(version=version), self.assertRaises(tu.ArchiveError) as raised:
-                tu.convert(version, days)
-            source = "codex" if version == 2 else "claude-code"
-            self.assertEqual(str(raised.exception),
-                             f"a damaged version {version} token archive: the {source} record of 2026-08-06 "
-                             "holds model 'm' with 'input' of '1', which is not a count")
+            with self.subTest(version=version):
+                with self.assertRaises(tu.ArchiveError) as raised:
+                    tu.convert(version, days)
+                source = "codex" if version == 2 else "claude-code"
+                self.assertEqual(str(raised.exception),
+                                 f"a damaged version {version} token archive: the {source} record of 2026-08-06 "
+                                 "holds model 'm' with 'input' of '1', which is not a count")
 
     def test_the_refusal_names_the_version_and_the_versions_that_are_read(self):
         with self.assertRaisesRegex(tu.ArchiveError, "version 4 token archive; this clocwork reads versions 1 to 3"):
@@ -569,6 +580,18 @@ class TestArchiveRoundTrip(unittest.TestCase):
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), before)
             self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_whatever_the_writers_save_loads_back(self):
+        # count() takes an integer of any size, so a log's sentinel such as
+        # 2**64 - 1 reaches the archive; were load to refuse what save wrote,
+        # every later run would stop on the file it made.
+        days = {}
+        tu.record(days, "2026-08-06", "m", tu.additive(2**64 - 1, 1, 1, 1))
+        archived = {"2026-08-06": {"copilot": days["2026-08-06"]}}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            tu.save(path, archived)
+            self.assertEqual(tu.load(path), archived)
 
     def test_each_damaged_shape_is_refused_by_path_and_never_replaced(self):
         for name, before in DAMAGED_ARCHIVES:
