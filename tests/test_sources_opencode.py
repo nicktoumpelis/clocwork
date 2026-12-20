@@ -478,6 +478,31 @@ class TestMatching(unittest.TestCase):
         days, _ = scanned(bare, [self.home])
         self.assertEqual(sum(day["turns"] for day in days.values()), 1)
 
+    def test_an_out_of_range_time_does_not_drop_the_sessions_other_records(self):
+        # The id is not OpenCode's scheme. An id that encodes a different time
+        # than `created` is a fork copy and is dropped before day_ms, which
+        # would hide the overflow this test is for.
+        at = AT
+        sid = make_id("ses", at, 1, "range01")
+        agent_logs.build_database(self.db, {
+            "session": [{"id": sid, "project_id": PROJECT_ID, "directory": self.repo,
+                         "version": "1.14.50", "parent_id": None, "path": "", "time_created": at}],
+            "message": [
+                {"id": "bad-stamp", "session_id": sid, "time_created": at,
+                 "data": {"role": "assistant", "modelID": "gpt-5.3-codex", "providerID": "openai",
+                          "time": {"created": 10 ** 30}, "tokens": USAGE,
+                          "path": {"cwd": self.repo, "root": self.repo}}},
+                {"id": make_id("msg", at, 1, "range01"), "session_id": sid, "time_created": at,
+                 "data": {"role": "assistant", "modelID": "gpt-5.3-codex", "providerID": "openai",
+                          "time": {"created": at}, "tokens": USAGE,
+                          "path": {"cwd": self.repo, "root": self.repo}}},
+            ],
+        })
+        days, skipped = scanned(self.repo, [self.home])
+        self.assertEqual(skipped, 0)
+        self.assertEqual(sorted(days), [utc_day(at)])
+        self.assertEqual(sum(day["turns"] for day in days.values()), 1)
+
 
 class TestTheV2Table(unittest.TestCase):
     """The experimental session_message table, which projects the V1 rows."""
