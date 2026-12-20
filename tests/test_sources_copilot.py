@@ -179,6 +179,14 @@ class TestIncrease(unittest.TestCase):
     def test_a_row_reporting_no_request_count_leaves_the_calls_unknown(self):
         self.assertIsNone(copilot.increase((counts(10, 5), 4), (counts(30, 9), None))[1])
 
+    def test_a_request_count_no_log_could_hold_is_no_count(self):
+        # Turns go into the archive as they are, and load refuses a value
+        # past its limit, so a vast count is read as count() reads one.
+        self.assertEqual(copilot.requests({"requests": {"count": 2**64 - 1}}), 2**64 - 1)
+        for value in (2**64, 10**200):
+            with self.subTest(value=value):
+                self.assertIsNone(copilot.requests({"requests": {"count": value}}))
+
     def test_the_largest_seen_keeps_a_request_count_a_later_row_omits(self):
         # Otherwise the next row that does report one would look like a leap
         # from zero and count every call of the session again.

@@ -128,10 +128,14 @@ def requests(metric):
     """How many model calls a row's counts cover, cumulative like the counts,
     or None when the row reports none -- which is not the same as reporting
     none made. It is the source's only measure of turns: one snapshot stands
-    for every response the session made."""
+    for every response the session made. A count past tokens.COUNT_LIMIT is
+    none, as tokens.count reads a token count: turns go into the archive as
+    they are, and it would not load them back."""
     count = metric.get("requests")
     value = count.get("count") if isinstance(count, dict) else None
-    return max(0, value) if isinstance(value, int) and not isinstance(value, bool) else None
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) < tokens.COUNT_LIMIT:
+        return max(0, value)
+    return None
 
 
 def uncached(metric):

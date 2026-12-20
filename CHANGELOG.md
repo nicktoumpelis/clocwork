@@ -15,6 +15,23 @@ All notable changes to clocwork are recorded here. The format follows
   left as it was. An OpenCode record whose time is out of range is left
   off the archive, and the session's other records are still archived.
 
+- The rest of a damaged token archive gives that one line too. A file cut
+  short, not UTF-8 or nested too deep, or whose top level is not an object,
+  gave a traceback. So did a version 2 counter stored as text, and a version 3
+  model with a counter missing, once the archive was totalled. In a version 3
+  file a counter was taken as it stood: a fraction or `true` went into the
+  totals, and text or a number too large for a float gave a traceback once
+  totalled or costed. Each is refused now, as is a bucket's turns or
+  cache-write lifetime that is not an integer. A date, agent, commit or model
+  with a newline in it, or one thousands of characters long, is shortened or
+  escaped, so the error stays one line. A save that would have to write a
+  value nested too deep to lay out is refused on one line too, and leaves the
+  file as it was.
+
+- A token count of 2^64 or more in an agent's log is read as no count, as
+  text or a fraction already is. No log writes one; kept, it could sum past
+  what a float holds, and the cost came out as infinity.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

@@ -2,14 +2,16 @@ import copy
 import errno
 import io
 import json
+import math
 import os
 import tempfile
 import types
 import unittest
 from contextlib import redirect_stderr
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+from clocwork import analyse as an
 from clocwork import cli, paths
 from clocwork import sources as src
 from clocwork import tokens as tu
@@ -30,6 +32,49 @@ def entry(output, model="claude-opus-5"):
 # What a version 1 or 2 archive holds: a model's four counters, no efforts.
 V2_DAY = {"turns": 7, "models": {"claude-opus-4-8": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4},
                                    "claude-haiku-4-5": {"input": 5, "output": 6, "cache_read": 7, "cache_write": 8}}}
+
+
+def v3_record():
+    """A sound version 3 record with one tie, for a test to damage."""
+    return {"turns": 1,
+            "models": {"m": {"high": {"turns": 1, "input": 1, "output": 2, "cache_read": 3, "cache_write": 4,
+                                      "write_5m": 4}}},
+            "commits": {"abc123": {"at": 1780000000,
+                                   "models": {"m": {"high": {"input": 1, "output": 2, "cache_read": 0,
+                                                             "cache_write": 0}}}}}}
+
+
+# A dated model id with a suffix, longer than reprlib's 30 characters.
+LONG_MODEL = "claude-opus-4-5-20251101-thinking-extended"
+
+
+def damaged(change):
+    record = v3_record()
+    change(record)
+    return record
+
+
+# Archives no writer of clocwork's makes, from a hand edit, a bad merge or a
+# write cut short, that once gave a traceback (#126). Each is (what it is,
+# the file's bytes).
+DAMAGED_ARCHIVES = [(name, json.dumps(data).encode()) for name, data in [
+    ("version 2, days a list", {"version": 2, "days": []}),
+    ("version 2, a day a list", {"version": 2, "days": {"2026-08-06": []}}),
+    ("version 2, a counter as text",
+     {"version": 2, "days": {"2026-08-06": {"codex": {"turns": 1, "models": {"m": dict(C, input="1")}}}}}),
+    ("version 3, a record shaped like version 2",
+     {"version": 3, "days": {"2026-08-06": {"codex": {"turns": 1, **C}}}}),
+    ("version 3, a tie with no models",
+     {"version": 3, "days": {"2026-08-06": {"codex": damaged(lambda r: r["commits"]["abc123"].pop("models"))}}}),
+    ("not an object", []),
+    # A key is named in the error as written, but this one would split it.
+    ("version 3, a newline in a date", {"version": 3, "days": {"2026-08-06\nX": {"codex": {"turns": 1}}}}),
+    ("version 3, a version that is a long list", {"version": list(range(100_000)), "days": {}}),
+]] + [
+    ("cut short", b'{"version": 3, "days": {"2026-'),
+    ("not UTF-8", b'{"version": 3, "days": {"\xff": {}}}'),
+    ("nested past the recursion limit", b"[" * 200_000),
+]
 
 
 def old_day(output, model="claude-opus-5"):
@@ -103,6 +148,68 @@ class TestConversion(unittest.TestCase):
             with self.subTest(record=record), self.assertRaises(tu.ArchiveError) as raised:
                 tu.convert(2, {"2026-08-06": {"codex": record}})
             self.assertIn("the codex record of 2026-08-06", str(raised.exception))
+
+    def test_a_damaged_version_3_bucket_is_refused_naming_its_day_source_and_fault(self):
+        # A record's own shape has tests of its own; these are the efforts
+        # and buckets under a sound record, which readers index or add up
+        # without asking.
+        def bucket(r):
+            return r["models"]["m"]["high"]
+
+        def tied_bucket(r):
+            return r["commits"]["abc123"]["models"]["m"]["high"]
+
+        def long_model_lacking_output(r):
+            r["models"] = {LONG_MODEL: r["models"].pop("m")}
+            r["models"][LONG_MODEL]["high"].pop("output")
+
+        at = "holds model 'm' at effort 'high'"
+        cases = [
+            ("efforts a number", lambda r: r["models"].update(m=5), "holds model 'm' with no record of efforts"),
+            ("a bucket a list", lambda r: r["models"]["m"].update(high=[1]), f"{at} with no record of counts"),
+            ("a bucket lacks a counter", lambda r: bucket(r).pop("output"), f"{at} without 'output'"),
+            ("a counter as text", lambda r: bucket(r).update(input="1"),
+             f"{at} with 'input' of '1', which is not a count"),
+            ("a counter a boolean", lambda r: bucket(r).update(cache_read=True),
+             f"{at} with 'cache_read' of True, which is not a count"),
+            ("a counter a fraction", lambda r: bucket(r).update(output=2.5),
+             f"{at} with 'output' of 2.5, which is not a count"),
+            # A count no float can hold raised OverflowError once costed; the
+            # error shortens it rather than printing 401 digits.
+            ("a counter past a float", lambda r: bucket(r).update(input=10**400),
+             f"{at} with 'input' of 100000000000000000...0000000000000000000, which is not a count"),
+            ("a bucket's turns as text", lambda r: bucket(r).update(turns="1"),
+             f"{at} with 'turns' of '1', which is not a count"),
+            ("a counter at the bound", lambda r: bucket(r).update(input=10**200),
+             f"{at} with 'input' of 100000000000000000...0000000000000000000, which is not a count"),
+            ("a lifetime as text", lambda r: bucket(r).update(write_5m="4"),
+             f"{at} with 'write_5m' of '4', which is not a count"),
+            ("a long model name", long_model_lacking_output,
+             f"holds model {LONG_MODEL!r} at effort 'high' without 'output'"),
+            ("a tie's bucket lacks a counter", lambda r: tied_bucket(r).pop("input"),
+             f"for commit abc123 {at} without 'input'"),
+            ("a tie's counter as text", lambda r: tied_bucket(r).update(output="2"),
+             f"for commit abc123 {at} with 'output' of '2', which is not a count"),
+        ]
+        for name, change, fault in cases:
+            with self.subTest(name):
+                with self.assertRaises(tu.ArchiveError) as raised:
+                    tu.convert(3, {"2026-08-06": {"codex": damaged(change)}})
+                self.assertEqual(str(raised.exception),
+                                 "a damaged version 3 token archive: the codex record of 2026-08-06 " + fault)
+
+    def test_an_old_record_with_a_count_that_is_not_one_is_refused_without_naming_an_effort(self):
+        # A version 1 or 2 file has no efforts: naming the 'unrecorded' one
+        # conversion made would send its reader looking for a key it lacks.
+        record = dict(V2_DAY, models={"m": dict(C, input="1")})
+        for version, days in ((2, {"2026-08-06": {"codex": record}}), (1, {"2026-08-06": record})):
+            with self.subTest(version=version):
+                with self.assertRaises(tu.ArchiveError) as raised:
+                    tu.convert(version, days)
+                source = "codex" if version == 2 else "claude-code"
+                self.assertEqual(str(raised.exception),
+                                 f"a damaged version {version} token archive: the {source} record of 2026-08-06 "
+                                 "holds model 'm' with 'input' of '1', which is not a count")
 
     def test_the_refusal_names_the_version_and_the_versions_that_are_read(self):
         with self.assertRaisesRegex(tu.ArchiveError, "version 4 token archive; this clocwork reads versions 1 to 3"):
@@ -478,6 +585,91 @@ class TestArchiveRoundTrip(unittest.TestCase):
                 self.assertEqual(f.read(), before)
             self.assertEqual(os.listdir(d), ["token_usage.json"])
 
+    def test_whatever_the_writers_save_loads_back(self):
+        # Were load to refuse what save wrote, every later run would stop on
+        # the file it made. count() keeps a value below 2**64, such as a
+        # log's sentinel 2**64 - 1, and two scans of it summed by add_days
+        # (Copilot's two stores) pass 2**64; a value past it is no count.
+        sentinel = {}
+        tu.record(sentinel, "2026-08-06", "m", tu.additive(2**64 - 1, 1, 1, 1))
+        summed = {}
+        tu.add_days(summed, sentinel)
+        tu.add_days(summed, sentinel)
+        past = {}
+        tu.record(past, "2026-08-06", "m", tu.additive(10**400, 1, 1, 1))
+        for name, days in (("a sentinel", sentinel), ("two summed", summed), ("past a count", past)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "token_usage.json")
+                archived = {"2026-08-06": {"copilot": days["2026-08-06"]}}
+                tu.save(path, archived)
+                self.assertEqual(tu.load(path), archived)
+        self.assertEqual(tu.model_counts(summed["2026-08-06"])["m"]["input"], 2 * (2**64 - 1))
+        self.assertEqual(tu.model_counts(past["2026-08-06"])["m"]["input"], 0)
+
+    def test_an_archive_at_the_bound_is_costed_without_overflow(self):
+        # The largest count load takes, in every counter of a priced model
+        # on a thousand days: no total or cost reckoned from it passes what a
+        # float holds. Counts near 10**308, which load once took, cost inf;
+        # the bucket table's "a counter at the bound" case refuses those.
+        top = 10**200 - 1
+        bucket = {"turns": 1, "input": top, "output": top, "cache_read": top, "cache_write": top}
+        first = datetime(2026, 1, 1)
+        days = {(first + timedelta(days=i)).strftime("%Y-%m-%d"):
+                {"claude-code": {"turns": 1, "models": {"claude-opus-4-8": {"high": dict(bucket)}}}}
+                for i in range(1000)}
+        self.assertIs(tu.convert(3, days), days)
+        usd = an.cost_estimate({date: day["claude-code"] for date, day in days.items()})["measured_usd"]
+        self.assertTrue(math.isfinite(usd), usd)
+        self.assertGreater(usd, 10**190)
+
+    def test_an_archive_nested_too_deep_to_write_is_refused_and_kept(self):
+        # A key no reader looks at, nested deeper than save can lay out,
+        # though not deeper than load can read: archive() merges the loaded
+        # record into what it saves, and laying it out raised RecursionError.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            deep = '{"a": ' * 5000 + "1" + "}" * 5000
+            with open(path, "w") as f:
+                f.write('{"version": 3, "days": {"2026-08-06": {"claude-code": {"turns": 1, "models": {}, "x": '
+                        + deep + "}}}}")
+            with open(path, "rb") as f:
+                before = f.read()
+            merged = tu.merge(tu.load(path), {"2026-08-07": {"claude-code": entry(1)}})
+            with self.assertRaises(tu.ArchiveError) as raised:
+                tu.save(path, merged)
+            self.assertEqual(str(raised.exception),
+                             f"refusing to save {path}: a value in it is nested too deep to write")
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual(os.listdir(d), ["token_usage.json"])
+
+    def test_a_refusal_to_save_names_a_strange_date_on_one_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token_usage.json")
+            tu.save(path, {"2026-08-06\nX": {"claude-code": entry(5)}})
+            with self.assertRaises(tu.ArchiveError) as raised:
+                tu.save(path, {})
+            self.assertEqual(str(raised.exception), f"refusing to save {path}: claude-code on "
+                             "'2026-08-06\\nX' would fall from 5 to 0 tokens")
+
+    def test_each_damaged_shape_is_refused_by_path_and_never_replaced(self):
+        for name, before in DAMAGED_ARCHIVES:
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "token_usage.json")
+                with open(path, "wb") as f:
+                    f.write(before)
+                for attempt in (lambda: tu.load(path),
+                                lambda: tu.save(path, {"2026-08-07": {"claude-code": entry(1)}})):
+                    with self.assertRaises(tu.ArchiveError) as raised:
+                        attempt()
+                    message = str(raised.exception)
+                    self.assertTrue(message.startswith(path + " is "), message)
+                    self.assertNotIn("\n", message)
+                    self.assertLess(len(message), len(path) + 300, message[:400])
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), before)
+                self.assertEqual(os.listdir(d), ["token_usage.json"])
+
     def test_the_first_save_over_an_older_archive_keeps_it_once(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "token_usage.json")
@@ -649,7 +841,8 @@ class TestArchiveRoundTrip(unittest.TestCase):
                 with self.subTest(text=text):
                     with open(path, "w") as f:
                         f.write(text)
-                    with self.assertRaises(ValueError):
+                    # ArchiveError, which the command reports on one line.
+                    with self.assertRaises(tu.ArchiveError):
                         tu.save(path, {"2026-08-07": {"claude-code": entry(1)}})
                     with open(path) as f:
                         self.assertEqual(f.read(), text)
@@ -793,6 +986,15 @@ class TestCounters(unittest.TestCase):
     def test_an_inclusive_reading_sums_to_the_prompt_plus_the_output(self):
         # Summing the four counters must not count a cached token twice.
         self.assertEqual(sum(tu.inclusive(prompt=1000, output=50, cached=700, cache_write=200).values()), 1050)
+
+    def test_a_count_past_2_to_the_64_is_zero(self):
+        # No log writes a token count that large: it is a sentinel or damage,
+        # and kept, it could sum past what the archive will load.
+        self.assertEqual(tu.count(2**64 - 1), 2**64 - 1)
+        for value in (2**64, -(2**64), 10**400):
+            with self.subTest(value=value):
+                self.assertEqual(tu.count(value), 0)
+        self.assertEqual(tu.additive(10**400, 5)["input"], 0)
 
     def test_a_count_that_is_not_an_integer_is_zero(self):
         # No agent writes these; every reader gives them the same meaning.

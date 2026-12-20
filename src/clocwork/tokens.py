@@ -16,6 +16,7 @@ never counts a token twice.
 import json
 import os
 import re
+import reprlib
 import sys
 import tempfile
 from collections import namedtuple
@@ -136,12 +137,23 @@ def split_turn(counts, n):
     return parts
 
 
+# No log writes a count this large: past it, a value is a sentinel or damage.
+COUNT_LIMIT = 2 ** 64
+# The largest count the archive loads: far past any sum of counts below
+# COUNT_LIMIT that a log could make, and far enough below what a float holds
+# (about 10**308) that no total over an archive, nor any cost or energy
+# reckoned from one in floats, can pass it.
+ARCHIVE_LIMIT = 10 ** 200
+
+
 def count(value):
-    """A token count as written, or 0 for anything that is not an integer.
-    A missing count is ordinary (older Codex usage has no cache-write field);
-    no agent writes a fractional or textual one, and every reader gives such
-    a value the same meaning."""
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    """A token count as written, or 0 for anything that is not an integer
+    of magnitude below COUNT_LIMIT. A missing count is ordinary (older Codex
+    usage has no cache-write field); no agent writes a fractional, textual
+    or vast one, and every reader gives such a value the same meaning."""
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) < COUNT_LIMIT:
+        return value
+    return 0
 
 
 def additive(input=0, output=0, cache_read=0, cache_write=0):
@@ -337,6 +349,8 @@ def convert(version, days):
     cache-write lifetimes, so no (date, source, model, counter) total moves.
     Version 3 is returned as it is, once `days` and each day are records, each
     source record has `models`, and each commits entry has `at` and `models`.
+    Whatever the version, every bucket under `models`, a record's or a
+    commit's, must then hold the four COUNTERS as counts (_require_counts).
     Pure: nothing it is given is changed.
 
     A version is an integer: 2.0 or true is refused like any version this
@@ -346,15 +360,17 @@ def convert(version, days):
     stops the run before anything is written.
     """
     if not isinstance(version, int) or isinstance(version, bool) or not 1 <= version <= VERSION:
-        raise ArchiveError(f"a version {version} token archive; this clocwork reads versions 1 to {VERSION}")
+        raise ArchiveError(f"a version {_name(version)} token archive; this clocwork reads versions 1 to {VERSION}")
     if not isinstance(days, dict):
         _damaged(version, "days is not a record of dates")
     if version == 1:
         days = {date: {LEGACY_SOURCE: day} for date, day in days.items()}
     if version == VERSION:
         _require_version_3(days)
-        return days
-    return _convert_older(version, days)
+    else:
+        days = _convert_older(version, days)
+    _require_counts(version, days)
+    return days
 
 
 def _convert_older(version, days):
@@ -362,7 +378,7 @@ def _convert_older(version, days):
     converted = {}
     for date, sources in days.items():
         if not isinstance(sources, dict):
-            _damaged(version, f"the record of {date} is not a record of agents")
+            _damaged(version, f"the record of {_name(date)} is not a record of agents")
         converted[date] = {}
         for source, entry in sources.items():
             try:
@@ -371,9 +387,9 @@ def _convert_older(version, days):
                     "models": {model: {UNRECORDED: {k: counts[k] for k in COUNTERS}}
                                for model, counts in entry["models"].items()}}
             except KeyError as e:
-                _damaged(version, f"the {source} record of {date} lacks {e.args[0]!r}")
+                _damaged(version, f"the {_name(source)} record of {_name(date)} lacks {e.args[0]!r}")
             except (TypeError, AttributeError):
-                _damaged(version, f"the {source} record of {date} is not a record of turns and models")
+                _damaged(version, f"the {_name(source)} record of {_name(date)} is not a record of turns and models")
     return converted
 
 
@@ -385,28 +401,94 @@ def _require_version_3(days):
     """
     for date, sources in days.items():
         if not isinstance(sources, dict):
-            _damaged(VERSION, f"the record of {date} is not a record of agents")
+            _damaged(VERSION, f"the record of {_name(date)} is not a record of agents")
         for source, entry in sources.items():
             _require_record(date, source, entry)
 
 
 def _require_record(date, source, entry):
     """Refuse one version 3 source record. See _require_version_3."""
+    record = f"the {_name(source)} record of {_name(date)}"
     if not isinstance(entry, dict) or not isinstance(entry.get("models"), dict):
         if isinstance(entry, dict) and "models" not in entry:
-            _damaged(VERSION, f"the {source} record of {date} lacks 'models'")
-        _damaged(VERSION, f"the {source} record of {date} is not a record of turns and models")
+            _damaged(VERSION, f"{record} lacks 'models'")
+        _damaged(VERSION, f"{record} is not a record of turns and models")
     commits = entry.get("commits", {})
     if not isinstance(commits, dict):
-        _damaged(VERSION, f"the {source} record of {date} is not a record of commits")
+        _damaged(VERSION, f"{record} is not a record of commits")
     for commit, tie in commits.items():
+        tie_of = f"the {_name(source)} commit {_name(commit)} of {_name(date)}"
         if not isinstance(tie, dict):
-            _damaged(VERSION, f"the {source} commit {commit} of {date} is not a record of a time and models")
+            _damaged(VERSION, f"{tie_of} is not a record of a time and models")
         for key in ("at", "models"):
             if key not in tie:
-                _damaged(VERSION, f"the {source} record of {date} lacks {key!r} for commit {commit}")
+                _damaged(VERSION, f"{record} lacks {key!r} for commit {_name(commit)}")
         if not isinstance(tie["models"], dict):
-            _damaged(VERSION, f"the {source} commit {commit} of {date} is not a record of a time and models")
+            _damaged(VERSION, f"{tie_of} is not a record of a time and models")
+
+
+def _name(value):
+    """A date, source, commit or version as a refusal names it: as written
+    when it is a short printable string, and otherwise as a short repr, so
+    that a hand-edited key cannot split the one line an error is or run it
+    to the length of the file."""
+    if isinstance(value, str) and value.isprintable() and len(value) <= 80:
+        return value
+    return reprlib.repr(value)
+
+
+def _is_count(value):
+    """Whether an archived value is a count: an integer, not a boolean, of
+    magnitude below ARCHIVE_LIMIT. The writers keep each count below
+    COUNT_LIMIT (count()), so what save wrote loads back."""
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < ARCHIVE_LIMIT
+
+
+def _quoted(value):
+    """A model or effort as a refusal names it: quoted, and shortened as
+    _name shortens a key when it is long or not printable."""
+    if isinstance(value, str) and value.isprintable() and len(value) <= 80:
+        return repr(value)
+    return reprlib.repr(value)
+
+
+def _require_counts(version, days):
+    """Refuse `days`, in the version 3 shape and read from a version
+    `version` file, unless every bucket under a record's `models`, and under
+    each of its commits' `models`, holds what readers index or add up
+    without asking: the four COUNTERS, and they, its turns and its WRITES
+    where it has them, as counts. A version 1 or 2 file has no efforts, so
+    a refusal of one names none: the UNRECORDED effort is conversion's."""
+    efforts = version == VERSION
+    for date, sources in days.items():
+        for source, entry in sources.items():
+            fault = _models_fault(entry["models"], efforts)
+            if fault:
+                _damaged(version, f"the {_name(source)} record of {_name(date)} {fault}")
+            for commit, tie in entry.get("commits", {}).items():
+                fault = _models_fault(tie["models"], efforts)
+                if fault:
+                    _damaged(version, f"the {_name(source)} record of {_name(date)} "
+                                      f"for commit {_name(commit)} {fault}")
+
+
+def _models_fault(models, efforts):
+    """What is wrong with the buckets of a `models` record, as the end of a
+    sentence about the record that holds it, or None."""
+    for model, by_effort in models.items():
+        if not isinstance(by_effort, dict):
+            return f"holds model {_quoted(model)} with no record of efforts"
+        for effort, bucket in by_effort.items():
+            where = f"model {_quoted(model)}" + (f" at effort {_quoted(effort)}" if efforts else "")
+            if not isinstance(bucket, dict):
+                return f"holds {where} with no record of counts"
+            for k in COUNTERS:
+                if k not in bucket:
+                    return f"holds {where} without {k!r}"
+            for k in ("turns",) + COUNTERS + WRITES:
+                if k in bucket and not _is_count(bucket[k]):
+                    return f"holds {where} with {k!r} of {reprlib.repr(bucket[k])}, which is not a count"
+    return None
 
 
 def kept_copy(path, version):
@@ -428,8 +510,16 @@ def _read(path):
     # ~30 days, permanently erasing every archived day older than that. save()
     # reads the file it is about to replace through here for the same reason:
     # a corrupt file taken for an empty one would let any save replace it.
-    with open(path) as f:
-        data = json.load(f)
+    # It raises ArchiveError, so the run ends on one line, not a traceback.
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except ValueError as e:   # JSONDecodeError and UnicodeDecodeError both are
+        raise ArchiveError(f"{path} is not a token archive: {e}") from None
+    except RecursionError:    # arrays or objects nested past the parser's limit
+        raise ArchiveError(f"{path} is not a token archive: it is nested too deep to read") from None
+    if not isinstance(data, dict):
+        raise ArchiveError(f"{path} is not a token archive: it holds no JSON object")
     version = data.get("version")
     try:
         return version, convert(version, data.get("days", {}))
@@ -538,13 +628,20 @@ def save(path, days):
             entry = days.get(date, {}).get(source)
             now = source_total(entry) if entry is not None else 0
             if now < was:
-                raise ArchiveError(f"refusing to save {path}: {source} on {date} would fall "
+                raise ArchiveError(f"refusing to save {path}: {_name(source)} on {_name(date)} would fall "
                                    f"from {was:,} to {now:,} tokens")
+    # Laid out before any file is made. A record keeps keys no reader looks
+    # at, and one nested past what a layout can recurse through is refused
+    # on one line, as a damaged archive is on load.
+    try:
+        text = _layout({"version": VERSION, "days": dict(sorted(days.items()))}) + "\n"
+    except RecursionError:
+        raise ArchiveError(f"refusing to save {path}: a value in it is nested too deep to write") from None
     tmp = tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path) or ".", delete=False)
     keeping = None
     try:
         with tmp:
-            tmp.write(_layout({"version": VERSION, "days": dict(sorted(days.items()))}) + "\n")
+            tmp.write(text)
         if old_version != VERSION:
             keeping = _keep(path, old_version)
         os.replace(tmp.name, path)
