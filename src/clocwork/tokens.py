@@ -16,6 +16,7 @@ never counts a token twice.
 import json
 import os
 import re
+import reprlib
 import sys
 import tempfile
 from collections import namedtuple
@@ -86,11 +87,16 @@ def day(stamp):
 def day_ms(stamp):
     """The UTC date of a timestamp in epoch milliseconds, or '' when the value
     is not one. OpenCode records times as milliseconds rather than ISO 8601;
-    every reader's dates are UTC."""
+    every reader's dates are UTC. A time past what the platform or the
+    calendar can hold is no time either: one such record must not stop a
+    scan."""
     ms = count(stamp)
     if ms <= 0:
         return ""
-    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+    try:
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+    except (OverflowError, ValueError, OSError):
+        return ""
 
 
 def epoch(stamp):
@@ -328,14 +334,28 @@ def convert(version, days):
     Version 3 is returned as it is. Pure: nothing it is given is changed.
 
     A version is an integer: 2.0 or true is refused like any version this
-    clocwork does not read, rather than passing by equality. An older record
-    that lacks its turns, its models or a counter is refused by its date and
-    source, so a damaged archive stops the run before anything is written.
+    clocwork does not read, rather than passing by equality. A damaged archive
+    is refused, by the date and source of the record at fault (_check), so
+    that it stops the run before anything is written and everything after
+    load can trust the shape it is given.
     """
     if not isinstance(version, int) or isinstance(version, bool) or not 1 <= version <= VERSION:
         raise ArchiveError(f"a version {version} token archive; this clocwork reads versions 1 to {VERSION}")
-    if version == VERSION:
-        return days
+    damaged = f"a damaged version {version} token archive:"
+    if not isinstance(days, dict):
+        raise ArchiveError(f"{damaged} its days are not a record of dates")
+    for date, day in days.items():
+        if not isinstance(day, dict):
+            raise ArchiveError(f"{damaged} the day {date} is not a record")
+    if version < VERSION:
+        days = _upgrade(version, days)
+    _check(version, days)
+    return days
+
+
+def _upgrade(version, days):
+    """Version 1 or 2 `days`, each day an object, in the version 3 shape: see
+    convert."""
     if version == 1:
         days = {date: {LEGACY_SOURCE: day} for date, day in days.items()}
     converted = {}
@@ -354,6 +374,77 @@ def convert(version, days):
                 raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
                                    f"of {date} is not a record of turns and models") from None
     return converted
+
+
+def _is_count(value):
+    """Whether an archived value is a count: an integer, and not a boolean,
+    that a float can hold, since costs and shares are reckoned in floats."""
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2 ** 63
+
+
+def _check(version, days):
+    """Refuse version 3 `days`, read from a version `version` file, unless
+    each record holds what the code after load reads without asking: its
+    turns as a count, and its models, and each tie's models, whose every
+    bucket holds the four COUNTERS, and its turns and WRITES where it has
+    them, as counts. A tie need not hold "at": attribution.meet reads a
+    missing one as no author time, so that is data, not damage."""
+    for date, sources in days.items():
+        for source, entry in sources.items():
+            fault = _record_fault(entry, efforts=version == VERSION)
+            if fault:
+                raise ArchiveError(f"a damaged version {version} token archive: the {source} record "
+                                   f"of {date} {fault}")
+
+
+def _record_fault(entry, efforts):
+    """What is wrong with one record, as the end of a sentence about it, or
+    None. `efforts` says whether the file had them: a version 1 or 2 file does
+    not, and naming the effort conversion made would name a key it lacks."""
+    if not isinstance(entry, dict):
+        return "is not a record of turns and models"
+    for key in ("turns", "models"):
+        if key not in entry:
+            return f"lacks {key!r}"
+    if not _is_count(entry["turns"]):
+        return f"holds 'turns' of {reprlib.repr(entry['turns'])}, which is not a count"
+    fault = _models_fault(entry["models"], efforts)
+    if fault:
+        return fault
+    ties = entry.get("commits", {})
+    if not isinstance(ties, dict):
+        return "holds 'commits' that is not a record of commits"
+    for commit, tie in ties.items():
+        if not isinstance(tie, dict):
+            fault = "is not a record of models"
+        elif "models" not in tie:
+            fault = "lacks 'models'"
+        else:
+            fault = _models_fault(tie["models"], efforts)
+        if fault:
+            return f"in its tie to commit {commit} {fault}"
+    return None
+
+
+def _models_fault(models, efforts):
+    """What is wrong with a record's or a tie's `models`, as _record_fault
+    words it, or None."""
+    if not isinstance(models, dict):
+        return "holds 'models' that is not a record of models"
+    for model, by_effort in models.items():
+        if not isinstance(by_effort, dict):
+            return f"holds model {model!r} with no record of efforts"
+        for effort, bucket in by_effort.items():
+            where = f"model {model!r} at effort {effort!r}" if efforts else f"model {model!r}"
+            if not isinstance(bucket, dict):
+                return f"holds {where} with no record of counts"
+            for k in COUNTERS:
+                if k not in bucket:
+                    return f"holds {where} without {k!r}"
+            for k in ("turns",) + COUNTERS + WRITES:
+                if k in bucket and not _is_count(bucket[k]):
+                    return f"holds {where} with {k!r} of {reprlib.repr(bucket[k])}, which is not a count"
+    return None
 
 
 def kept_copy(path, version):
@@ -375,8 +466,14 @@ def _read(path):
     # ~30 days, permanently erasing every archived day older than that. save()
     # reads the file it is about to replace through here for the same reason:
     # a corrupt file taken for an empty one would let any save replace it.
-    with open(path) as f:
-        data = json.load(f)
+    # It raises ArchiveError, so the run ends on one line, not a traceback.
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except ValueError as e:   # JSONDecodeError and UnicodeDecodeError both are
+        raise ArchiveError(f"{path} is not a token archive: {e}") from None
+    if not isinstance(data, dict):
+        raise ArchiveError(f"{path} is not a token archive: it holds no JSON object")
     version = data.get("version")
     try:
         return version, convert(version, data.get("days", {}))

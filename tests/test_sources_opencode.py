@@ -625,6 +625,28 @@ class TestDamagedAndDuplicated(unittest.TestCase):
         result = oc.scan(self.repo, [self.home])
         self.assertEqual((result.days, result.malformed, result.skipped), ({}, 1, 0))
 
+    def test_a_time_past_the_calendar_drops_its_message_and_keeps_the_rest(self):
+        # datetime cannot place this time; that message goes on no day, and
+        # the session's other message is still archived. An id holds only the
+        # low bits of its time, so the time agrees with the id it is minted
+        # under, or fork_copy drops the message before its day is asked.
+        absurd = AT + (1 << (oc.ID_BITS - oc.ID_COUNTER_BITS)) * 10**20
+        self.assertFalse(oc.fork_copy(make_id("msg", AT, 2, "absurd0001"), absurd))
+        sid = make_id("ses", AT, 1, "absurd0001")
+        message = {"role": "assistant", "modelID": "gpt-5.3-codex", "providerID": "openai",
+                   "tokens": USAGE, "path": {"cwd": self.repo, "root": self.repo}}
+        agent_logs.build_database(os.path.join(self.home, "opencode.db"), {
+            "session": [{"id": sid, "project_id": PROJECT_ID, "directory": self.repo,
+                         "version": "1.14.50", "parent_id": None, "path": "", "time_created": AT}],
+            "message": [{"id": make_id("msg", AT, n, "absurd0001"), "session_id": sid, "time_created": AT,
+                         "data": dict(message, time={"created": created})}
+                        for n, created in ((1, AT), (2, absurd))],
+        })
+        days, skipped = scanned(self.repo, [self.home])
+        self.assertEqual(sorted(days), [utc_day(AT)])
+        self.assertEqual(days[utc_day(AT)]["turns"], 1)
+        self.assertEqual(skipped, 0)
+
     def test_a_message_read_with_and_without_its_parts_is_one_call(self):
         # A pruned part file in the older store, and the part in the newer
         # one: the same call under a message id and under a part id.

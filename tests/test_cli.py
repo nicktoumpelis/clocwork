@@ -13,6 +13,7 @@ from clocwork import cli, paths, sources, tokens
 from clocwork.sources import codex, gemini
 from tests import agent_logs, repo_fixture as fx
 from tests.test_sources import turn, write_transcripts
+from tests.test_token_usage import DAMAGED_ARCHIVES
 
 HAVE_CLOC = shutil.which("cloc") is not None
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -228,6 +229,33 @@ class TestEndToEnd(unittest.TestCase):
         code, err = self.run_cli("tokens", self.repo)
         self.assertEqual(code, 2)
         self.assertIn("version 99", err)
+
+    def test_a_damaged_archive_is_an_error_not_a_traceback(self):
+        os.makedirs(self.ws)
+        path = os.path.join(self.ws, "token_usage.json")
+        for name, data in DAMAGED_ARCHIVES:
+            with self.subTest(name):
+                with open(path, "wb") as f:
+                    f.write(data)
+                code, err = self.run_cli("tokens", self.repo)
+                self.assertEqual(code, 2, err)
+                self.assertEqual(err.count("\n"), 1, err)
+                self.assertIn(path, err)
+
+    def test_a_run_over_a_damaged_tie_stops_before_attribution(self):
+        # A tie with no models, to a commit of this history, was read whole
+        # and raised KeyError in attribution, which reads a met tie's models.
+        os.makedirs(self.ws)
+        head = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        data = json.loads(dict(DAMAGED_ARCHIVES)["version 3, a tie with no models"])
+        record = data["days"]["2026-08-06"]["codex"]
+        record["commits"] = {head: record["commits"].pop("abc123")}
+        with open(os.path.join(self.ws, "token_usage.json"), "w") as f:
+            json.dump(data, f)
+        code, err = self.run_cli(self.repo, "--cache-dir", self.cache)
+        self.assertEqual(code, 2, err)
+        self.assertIn(f"in its tie to commit {head} lacks 'models'", err)
 
     def rename(self):
         renamed = os.path.join(self.root, "renamed")

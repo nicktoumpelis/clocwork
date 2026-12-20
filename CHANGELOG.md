@@ -6,6 +6,20 @@ All notable changes to clocwork are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A damaged `token_usage.json` stops the run with one line naming the file,
+  and the date and agent of the record at fault, and exit status 2, where some
+  shapes gave a Python traceback: a file cut short or not UTF-8, a top level
+  that is not an object, `days` or a day that is not an object, a record with
+  no `models` (one shaped like version 2 in a version 3 file), a tie to a
+  commit with no `models`, and a count stored as text or as a fraction. The
+  archive's own writers make none of these; they come from a hand edit or a
+  bad merge. As before, the file is left exactly as it was.
+
+- An OpenCode message whose time is past what the calendar holds is left out
+  of the archive, as one with no time is. It stopped the whole token scan.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added
