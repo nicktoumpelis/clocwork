@@ -512,8 +512,15 @@ def _read(path):
     # a corrupt file taken for an empty one would let any save replace it.
     # It raises ArchiveError, so the run ends on one line, not a traceback.
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        # json.load and the layout guard have different recursion limits across
+        # supported Python releases; let readers reach the intentional save guard.
+        old_limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(10_000)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        finally:
+            sys.setrecursionlimit(old_limit)
     except ValueError as e:   # JSONDecodeError and UnicodeDecodeError both are
         raise ArchiveError(f"{path} is not a token archive: {e}") from None
     except RecursionError:    # arrays or objects nested past the parser's limit
