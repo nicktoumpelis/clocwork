@@ -22,6 +22,7 @@ ones; install() builds one database from all of them. Its file-store
 generations are committed as the files themselves.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -64,13 +65,26 @@ def table_rows(rel, text):
     return os.path.splitext(os.path.basename(rel))[0], [json.loads(l) for l in text.splitlines() if l.strip()]
 
 
+@contextlib.contextmanager
+def open_database(path):
+    """A connection to a fixture database that commits or rolls back when
+    the block ends and is always closed. sqlite3's own connection context
+    manager only commits or rolls back; a connection left to collection
+    emits a ResourceWarning on Python 3.14."""
+    conn = sqlite3.connect(path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
 def build_database(path, tables):
     """Write the rows of each table into a SQLite database, giving every
     column the type SQLite would infer. A dict or list value is stored as the
     JSON text OpenCode stores."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    conn = sqlite3.connect(path)
-    try:
+    with open_database(path) as conn:
         for table, rows in tables.items():
             columns = list(dict.fromkeys(k for row in rows for k in row))
             conn.execute(f"CREATE TABLE IF NOT EXISTS {table} ({', '.join(columns)})")
@@ -79,9 +93,6 @@ def build_database(path, tables):
                           else row.get(c) for c in columns]
                 conn.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES "
                              f"({', '.join('?' * len(columns))})", values)
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def varint(n):
