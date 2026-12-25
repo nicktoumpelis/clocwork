@@ -7,12 +7,13 @@ from cache, is 800 uncached input and 200 cache_read whatever the era stored.
 """
 
 import datetime
+import gc
 import json
 import os
-import sqlite3
 import subprocess
 import tempfile
 import unittest
+import warnings
 
 from clocwork import tokens
 from clocwork.sources import opencode as oc
@@ -645,7 +646,7 @@ class TestDamagedAndDuplicated(unittest.TestCase):
             "message": [{"id": make_id("msg", AT, 1, "damaged001"), "session_id": sid,
                          "time_created": AT, "data": None}],
         })
-        with sqlite3.connect(path) as conn:
+        with agent_logs.open_database(path) as conn:
             conn.execute("UPDATE message SET data = ?", ('{"role": "assistant", "tok',))
         result = oc.scan(self.repo, [self.home])
         self.assertEqual((result.days, result.malformed, result.skipped), ({}, 1, 0))
@@ -746,11 +747,12 @@ class TestHomes(unittest.TestCase):
             one_session_db(os.path.join(home, "opencode-beta.db"), PROJECT_ID, repo,
                            at=AT + 86_400_000, tail="betachann1")
             # The shared record, in the beta database too, under its own id.
-            with sqlite3.connect(os.path.join(home, "opencode-beta.db")) as conn:
-                for row in sqlite3.connect(os.path.join(home, "opencode.db")).execute(
-                        "SELECT id, session_id, time_created, data FROM message"):
-                    conn.execute("INSERT INTO message (id, session_id, time_created, data) "
-                                 "VALUES (?, ?, ?, ?)", row)
+            with agent_logs.open_database(os.path.join(home, "opencode-beta.db")) as conn:
+                with agent_logs.open_database(os.path.join(home, "opencode.db")) as source:
+                    for row in source.execute(
+                            "SELECT id, session_id, time_created, data FROM message"):
+                        conn.execute("INSERT INTO message (id, session_id, time_created, data) "
+                                     "VALUES (?, ?, ?, ?)", row)
                 conn.execute("INSERT INTO session (id, project_id, directory, version, parent_id, "
                              "path, time_created) VALUES (?, ?, ?, ?, ?, ?, ?)",
                              (shared, PROJECT_ID, repo, "1.14.50", None, "", AT))
@@ -785,6 +787,28 @@ class TestHomes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = make_repo(os.path.join(tmp, "repo"))
             self.assertIsNone(oc.scan(repo, [os.path.join(tmp, "nothing-here")]))
+
+
+class TestDatabaseConnections(unittest.TestCase):
+    def test_fixture_database_tests_close_their_connections(self):
+        # A sqlite3 connection used as a context manager commits or rolls
+        # back but is not closed; on Python 3.14 the collection then emits a
+        # ResourceWarning, which lands in whichever later test triggers it.
+        # Run the tests that edit fixture databases with warnings recorded,
+        # so a connection left open fails here instead.
+        loader = unittest.defaultTestLoader
+        suite = unittest.TestSuite([
+            loader.loadTestsFromTestCase(TestDamagedAndDuplicated),
+            loader.loadTestsFromTestCase(TestHomes),
+        ])
+        result = unittest.TestResult()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            suite.run(result)
+            gc.collect()
+        self.assertTrue(result.wasSuccessful(), (result.failures, result.errors))
+        self.assertEqual([str(w.message) for w in caught if issubclass(w.category, ResourceWarning)], [])
+
 
 if __name__ == "__main__":
     unittest.main()
