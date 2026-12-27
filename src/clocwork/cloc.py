@@ -161,8 +161,18 @@ def require_cloc():
 
 def run_cloc(args, cwd):
     """Run cloc with JSON output and return the parsed object ({} when cloc prints nothing)."""
+    env = paths.git_env()
+    # cloc feeds git's listed file names back to git archive. The default
+    # core.quotePath setting escapes UTF-8 names so the archive cannot find them.
+    # Append the setting to keep the caller's existing git config overrides.
+    count = env.get("GIT_CONFIG_COUNT") or "0"
+    if count.isascii() and count.isdecimal():
+        index = int(count)
+        env["GIT_CONFIG_COUNT"] = str(index + 1)
+        env[f"GIT_CONFIG_KEY_{index}"] = "core.quotePath"
+        env[f"GIT_CONFIG_VALUE_{index}"] = "false"
     result = subprocess.run(["cloc", "--quiet", "--json"] + list(args),
-                            capture_output=True, text=True, cwd=cwd, env=paths.git_env())
+                            capture_output=True, text=True, cwd=cwd, env=env)
     if result.returncode != 0:
         raise ClocError(result.stderr.strip() or f"cloc exited with {result.returncode}")
     out = result.stdout.strip()
@@ -308,11 +318,11 @@ def _listable(repo, name):
     """Whether cloc's `--list-file` can name this file. cloc reads the list a
     line at a time and skips a blank line and one that starts with `#`. It
     holds each name against git's listing of the tree, where git quotes a
-    name outside printable ASCII or with a quote or a backslash, and cloc
+    name with a control character, a quote or a backslash, and cloc
     drops trailing space: a name that does not match is left out silently.
     And it takes a name that is a directory where it runs as every changed
     file under it."""
-    return (name.isascii() and name.isprintable() and '"' not in name and "\\" not in name
+    return (name.isprintable() and '"' not in name and "\\" not in name
             and name == name.rstrip() and name.strip() != "" and not name.lstrip().startswith("#")
             and not os.path.isdir(os.path.join(repo, name)))
 
