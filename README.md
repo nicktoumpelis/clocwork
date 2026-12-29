@@ -247,10 +247,18 @@ measured in runs of at most 1,000, with both names of a renamed file in the
 same run: `cloc` joins its archives of the changed files with `tar -A`, which
 the `tar` of macOS does not have, so there it leaves out the files past the
 first 1,000 on either side, before or after. Such a commit stays in one run
-when one of its file names cannot be listed for `cloc`: a name outside
-printable ASCII, or with a quote or a backslash, among others. Its row is then
+when one of its file names cannot be listed for `cloc`: a name with a
+control character, a quote or a backslash, among others. Its row is then
 cached as `cloc` gave it, and on macOS the warning below shows the files it
 lost when they come to more than its tolerance.
+
+Ordinary printable UTF-8 file names, including non-ASCII ones, are measured
+without changing your git configuration: clocwork supplies
+`core.quotePath=false` only to the git processes cloc starts. Names with a
+double quote or backslash remain a limit of cloc's git mode: a double quote
+can produce incorrect rows, and a backslash can make the commit fail to be
+measured. A file name containing invalid UTF-8 bytes is also unsupported
+when reading git history.
 
 A cache written before these two rules is checked on the next run rather than
 discarded. A row is kept when its commit changes no more than 1,000 files and

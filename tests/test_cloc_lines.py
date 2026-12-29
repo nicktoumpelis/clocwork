@@ -267,6 +267,19 @@ class TestDiffCommit(unittest.TestCase):
             rows = cl.diff_commit(repo, "p" * 40, "c" * 40)
         return rows, calls
 
+    def test_cloc_receives_quote_path_off_without_losing_git_settings(self):
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "log.showRoot",
+               "GIT_CONFIG_VALUE_0": "false"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("clocwork.cloc.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "{}", "")) as ran:
+            cl.run_cloc([], "/nowhere")
+        actual = ran.call_args.kwargs["env"]
+        self.assertEqual(actual["GIT_CONFIG_COUNT"], "2")
+        self.assertEqual(actual["GIT_CONFIG_KEY_0"], "log.showRoot")
+        self.assertEqual(actual["GIT_CONFIG_VALUE_0"], "false")
+        self.assertEqual(actual["GIT_CONFIG_KEY_1"], "core.quotePath")
+        self.assertEqual(actual["GIT_CONFIG_VALUE_1"], "false")
+
     def test_no_diff_pass_may_time_out(self):
         # cloc gives a pass 10 seconds by default; one that runs out leaves a
         # wrong row behind and says nothing.
@@ -317,17 +330,18 @@ class TestDiffCommit(unittest.TestCase):
     def test_a_name_a_list_file_cannot_carry_keeps_the_commit_in_one_run(self):
         # cloc reads the list a line at a time, skips a blank line and one
         # that starts with #, and holds each name against git's own listing
-        # of the tree, where git quotes a name outside printable ASCII or
-        # with a quote or a backslash, and cloc drops trailing space. A name
+        # of the tree, where git quotes control characters, quotes and
+        # backslashes, and cloc drops trailing space. A name
         # that fails to match is left out without a word, so such a commit
         # is not measured in pieces.
         many = [f"f{i:04}.swift" for i in range(cl.MAX_DIFF_FILES)]
-        for name in ("two\nlines.swift", "# heading.md", "   ", "ends in a return.md\r", "caf\u00e9.md", "na\u00efve dir/a.py",
+        for name in ("two\nlines.swift", "# heading.md", "   ", "ends in a return.md\r",
                      'a "quoted" name.md', "back\\slash.md", "tab\there.md", "trailing space.md "):
             with self.subTest(name=name):
                 _, calls = self.run_with(many + [name])
                 self.assertEqual([names for _, names in calls], [None])
-        for name in ("with space.md", " leading.md", "trailing .md", "a#b.md", "it's.md", "(a) [b] {c} $d & e.md"):
+        for name in ("caf\u00e9.md", "na\u00efve dir/a.py", "with space.md", " leading.md", "trailing .md",
+                     "a#b.md", "it's.md", "(a) [b] {c} $d & e.md"):
             with self.subTest(name=name):
                 _, calls = self.run_with(many + [name])
                 self.assertEqual(len(calls), 2)
@@ -618,6 +632,31 @@ class TestRealCloc(unittest.TestCase):
     def test_changed_files_of_a_missing_revision_is_an_error(self):
         with self.assertRaises(cl.ClocError):
             cl.changed_files(self.tmp.name, cl.EMPTY_TREE, "0" * 40)
+
+    def test_unicode_names_are_measured_in_whole_and_pieces(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx._git(d, "init", "-q", "-b", "main")
+            fx._write(d, "plain.py", "x = 1\n")
+            fx._git(d, "add", ".")
+            fx._git(d, "commit", "-q", "-m", "one")
+            first = fx._git(d, "rev-parse", "HEAD")
+            fx._write(d, "caf\u00e9.swift", "let x = 1\n")
+            fx._write(d, "plain.py", "x = 1\ny = 2\n")
+            fx._git(d, "add", ".")
+            fx._git(d, "commit", "-q", "-m", "two")
+            second = fx._git(d, "rev-parse", "HEAD")
+            fx._write(d, "caf\u00e9.swift", "let x = 1\nlet y = 2\n")
+            fx._git(d, "commit", "-q", "-am", "three")
+            third = fx._git(d, "rev-parse", "HEAD")
+            whole = cl.diff_commit(d, first, second)
+            self.assertEqual(whole["added"]["caf\u00e9.swift"]["code"], 1)
+            self.assertEqual(whole["added"]["plain.py"]["code"], 1)
+            with mock.patch.object(cl, "MAX_DIFF_FILES", 1), \
+                    mock.patch.object(cl, "run_cloc", wraps=cl.run_cloc) as ran:
+                pieces = cl.diff_commit(d, first, second)
+            self.assertEqual(ran.call_count, 2)
+            self.assertEqual(pieces, whole)
+            self.assertEqual(cl.diff_commit(d, second, third)["added"]["caf\u00e9.swift"]["code"], 1)
 
     def test_a_commit_measured_in_pieces_gives_the_rows_of_one_run(self):
         # The real cloc, one file to a piece: an added file, a changed one,

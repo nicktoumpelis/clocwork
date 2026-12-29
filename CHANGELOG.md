@@ -8,6 +8,11 @@ All notable changes to clocwork are recorded here. The format follows
 
 ### Fixed
 
+- Commits touching printable non-ASCII UTF-8 file names are measured even
+  when git's default path quoting is enabled. Pass the quoting override
+  to cloc's git subprocesses while keeping any existing config overrides,
+  and allow these names in the file lists used to measure large commits.
+
 - A damaged token archive is refused with the one-line error the other
   damaged archives already get, instead of a traceback. That covers a
   `days` value or a day that is not a record, a version 3 record with no
